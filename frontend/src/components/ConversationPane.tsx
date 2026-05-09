@@ -33,6 +33,9 @@ const MapView = lazy(() => import('./MapView').then((m) => ({ default: m.MapView
 const VisualizerView = lazy(() =>
   import('./VisualizerView').then((m) => ({ default: m.VisualizerView }))
 );
+const KeyDirectoryView = lazy(() =>
+  import('./KeyDirectoryView').then((m) => ({ default: m.KeyDirectoryView }))
+);
 
 interface ConversationPaneProps {
   activeConversation: Conversation | null;
@@ -258,6 +261,20 @@ export function ConversationPane({
 
   if (activeConversation.type === 'trace') {
     return <TracePane contacts={contacts} config={config} onRunTracePath={onRunTracePath} />;
+  }
+
+  if (activeConversation.type === 'keydirectory') {
+    return (
+      <Suspense
+        fallback={
+          <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+            Loading Key Directory…
+          </div>
+        }
+      >
+        <KeyDirectoryView />
+      </Suspense>
+    );
   }
 
   if (activeContactIsRepeater) {

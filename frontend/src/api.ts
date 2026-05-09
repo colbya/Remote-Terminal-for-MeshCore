@@ -10,6 +10,9 @@ import type {
   ContactAdvertPathSummary,
   FanoutConfig,
   HealthStatus,
+  KeyDirectoryListResponse,
+  KeyDirectoryLookupResponse,
+  KeyDirectoryStats,
   MaintenanceResult,
   Message,
   MessagesAroundResponse,
@@ -473,4 +476,39 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ key }),
     }),
+
+  // Key Directory
+  getKeyDirectoryStats: (signal?: AbortSignal) =>
+    fetchJson<KeyDirectoryStats>('/key-directory/stats', { signal }),
+  getKeyDirectoryList: (
+    params: {
+      q?: string;
+      role?: number;
+      since?: number;
+      conflicts_only?: boolean;
+      limit?: number;
+      offset?: number;
+    } = {},
+    signal?: AbortSignal
+  ) => {
+    const search = new URLSearchParams();
+    if (params.q) search.set('q', params.q);
+    if (params.role !== undefined) search.set('role', String(params.role));
+    if (params.since !== undefined) search.set('since', String(params.since));
+    if (params.conflicts_only) search.set('conflicts_only', 'true');
+    if (params.limit !== undefined) search.set('limit', String(params.limit));
+    if (params.offset !== undefined) search.set('offset', String(params.offset));
+    const qs = search.toString();
+    return fetchJson<KeyDirectoryListResponse>(`/key-directory/list${qs ? `?${qs}` : ''}`, {
+      signal,
+    });
+  },
+  getKeyDirectoryLookup: (args: { name?: string; key_prefix?: string }, signal?: AbortSignal) => {
+    const search = new URLSearchParams();
+    if (args.name) search.set('name', args.name);
+    if (args.key_prefix) search.set('key_prefix', args.key_prefix);
+    return fetchJson<KeyDirectoryLookupResponse>(`/key-directory/lookup?${search.toString()}`, {
+      signal,
+    });
+  },
 };

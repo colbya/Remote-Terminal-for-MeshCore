@@ -317,7 +317,15 @@ export interface ResendChannelMessageResponse {
   message?: Message;
 }
 
-type ConversationType = 'contact' | 'channel' | 'raw' | 'map' | 'visualizer' | 'search' | 'trace';
+type ConversationType =
+  | 'contact'
+  | 'channel'
+  | 'raw'
+  | 'map'
+  | 'visualizer'
+  | 'search'
+  | 'trace'
+  | 'keydirectory';
 
 export interface Conversation {
   type: ConversationType;
@@ -630,4 +638,40 @@ export interface StatisticsResponse {
   };
   packets_per_hour_72h: PacketsPerHourBucket[];
   noise_floor_24h: NoiseFloorHistoryStats;
+}
+
+export interface KeyDirectoryEntry {
+  public_key: string;
+  name: string;
+  first_seen: number;
+  last_seen: number;
+  heard_count: number;
+  last_path: string | null;
+  last_path_len: number | null;
+  last_role: number | null;
+  last_lat: number | null;
+  last_lon: number | null;
+}
+
+export interface KeyDirectoryListResponse {
+  rows: KeyDirectoryEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface KeyDirectoryLookupResponse {
+  query: string;
+  results: KeyDirectoryEntry[];
+  sibling_names: KeyDirectoryEntry[];
+  distinct_keys: number;
+}
+
+export interface KeyDirectoryStats {
+  total_pairs: number;
+  distinct_keys: number;
+  distinct_names: number;
+  total_observations: number;
+  pairs_last_1h: number;
+  pairs_last_24h: number;
 }

@@ -19,6 +19,11 @@ class AdvertObservationRepository:
     """Repository for the advert_observations table."""
 
     @staticmethod
+    def _escape_like(value: str) -> str:
+        """Escape LIKE metacharacters so user input is matched literally."""
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    @staticmethod
     def _row_to_observation(row) -> AdvertObservation:
         return AdvertObservation(
             public_key=row["public_key"],
@@ -144,6 +149,74 @@ class AdvertObservationRepository:
             ) as cursor:
                 rows = await cursor.fetchall()
         return [AdvertObservationRepository._row_to_observation(r) for r in rows]
+
+    @staticmethod
+    async def list_paginated(
+        *,
+        q: str | None = None,
+        role: int | None = None,
+        since: int | None = None,
+        conflicts_only: bool = False,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[list[AdvertObservation], int]:
+        """Paginated browse query for the Key Directory UI.
+
+        ``q`` matches a name substring (case-insensitive) OR a public_key prefix
+        (lowercased). ``role`` filters on ``last_role``. ``since`` filters on
+        ``last_seen >= since``. ``conflicts_only=True`` restricts results to
+        rows whose ``name`` is associated with more than one distinct key
+        (case-insensitive — uses LOWER(name) so 'Alice' and 'alice' collide).
+
+        Returns ``(rows, total)`` so the UI can paginate and show a total.
+        """
+        where: list[str] = []
+        params: list[object] = []
+
+        cleaned = (q or "").strip().lower()
+        if cleaned:
+            escaped = AdvertObservationRepository._escape_like(cleaned)
+            where.append(
+                "(LOWER(name) LIKE ? ESCAPE '\\' OR public_key LIKE ? ESCAPE '\\')"
+            )
+            params.append(f"%{escaped}%")
+            params.append(f"{escaped}%")
+        if role is not None:
+            where.append("last_role = ?")
+            params.append(role)
+        if since is not None:
+            where.append("last_seen >= ?")
+            params.append(since)
+        if conflicts_only:
+            where.append(
+                "LOWER(name) IN ("
+                "  SELECT LOWER(name) FROM advert_observations"
+                "  GROUP BY LOWER(name)"
+                "  HAVING COUNT(DISTINCT public_key) > 1"
+                ")"
+            )
+
+        where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+
+        async with db.readonly() as conn:
+            async with conn.execute(
+                f"SELECT COUNT(*) AS c FROM advert_observations{where_sql}",
+                params,
+            ) as cursor:
+                count_row = await cursor.fetchone()
+            total = int(count_row["c"]) if count_row else 0
+
+            page_params = list(params) + [limit, offset]
+            async with conn.execute(
+                f"""
+                SELECT * FROM advert_observations{where_sql}
+                ORDER BY last_seen DESC, public_key ASC
+                LIMIT ? OFFSET ?
+                """,
+                page_params,
+            ) as cursor:
+                rows = await cursor.fetchall()
+        return [AdvertObservationRepository._row_to_observation(r) for r in rows], total
 
     @staticmethod
     async def stats() -> dict[str, int]:

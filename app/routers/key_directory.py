@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from app.models import (
     AdvertObservation,
+    KeyDirectoryListResponse,
     KeyDirectoryLookupResponse,
     KeyDirectoryStatsResponse,
 )
@@ -22,6 +23,9 @@ from app.repository.advert_observations import AdvertObservationRepository
 from app.services.key_directory_helpers import MIN_KEY_PREFIX_QUERY
 
 router = APIRouter(prefix="/key-directory", tags=["key-directory"])
+
+_VALID_ROLES = {1, 2, 3, 4}
+_LIST_MAX_LIMIT = 500
 
 
 @router.get("/lookup", response_model=KeyDirectoryLookupResponse)
@@ -81,6 +85,45 @@ async def lookup(
         sibling_names=[],
         distinct_keys=distinct_keys,
     )
+
+
+@router.get("/list", response_model=KeyDirectoryListResponse)
+async def list_entries(
+    q: str = Query(default="", description="Substring of name or public-key prefix"),
+    role: int | None = Query(
+        default=None,
+        description="Filter on last_role (1=Client, 2=Repeater, 3=Room, 4=Sensor)",
+    ),
+    since: int | None = Query(
+        default=None, ge=0, description="Only rows with last_seen >= this Unix timestamp"
+    ),
+    conflicts_only: bool = Query(
+        default=False, description="Only rows whose name is claimed by >1 distinct key"
+    ),
+    limit: int = Query(default=100, ge=1, le=_LIST_MAX_LIMIT),
+    offset: int = Query(default=0, ge=0),
+) -> KeyDirectoryListResponse:
+    """Paginated browse + filter over the directory.
+
+    Used by the frontend Key Directory pane. ``q`` is matched both as a name
+    substring (case-insensitive) and as a public-key prefix; the OR keeps the
+    UI's single search box working for either kind of query.
+    """
+    if role is not None and role not in _VALID_ROLES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"role must be one of {sorted(_VALID_ROLES)}",
+        )
+
+    rows, total = await AdvertObservationRepository.list_paginated(
+        q=q,
+        role=role,
+        since=since,
+        conflicts_only=conflicts_only,
+        limit=limit,
+        offset=offset,
+    )
+    return KeyDirectoryListResponse(rows=rows, total=total, limit=limit, offset=offset)
 
 
 @router.get("/stats", response_model=KeyDirectoryStatsResponse)

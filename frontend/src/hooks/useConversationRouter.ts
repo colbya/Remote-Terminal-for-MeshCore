@@ -96,6 +96,15 @@ export function useConversationRouter({
       hasSetDefaultConversation.current = true;
       return;
     }
+    if (hashConv?.type === 'keydirectory') {
+      setActiveConversationState({
+        type: 'keydirectory',
+        id: 'keydirectory',
+        name: 'Key Directory',
+      });
+      hasSetDefaultConversation.current = true;
+      return;
+    }
 
     // No hash: optionally restore last-viewed non-data conversation if enabled on this device.
     if (!hashConv && getReopenLastConversationEnabled()) {
@@ -105,7 +114,8 @@ export function useConversationRouter({
         (lastViewed.type === 'raw' ||
           lastViewed.type === 'map' ||
           lastViewed.type === 'visualizer' ||
-          lastViewed.type === 'trace')
+          lastViewed.type === 'trace' ||
+          lastViewed.type === 'keydirectory')
       ) {
         setActiveConversationState(lastViewed);
         hasSetDefaultConversation.current = true;
