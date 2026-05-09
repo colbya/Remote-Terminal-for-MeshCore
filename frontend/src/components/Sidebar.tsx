@@ -7,6 +7,7 @@ import {
   CheckCheck,
   ChevronDown,
   ChevronRight,
+  KeyRound,
   LockOpen,
   Logs,
   Map,
@@ -172,7 +173,15 @@ export function Sidebar({
   };
 
   const isActive = (
-    type: 'contact' | 'channel' | 'raw' | 'map' | 'visualizer' | 'search' | 'trace',
+    type:
+      | 'contact'
+      | 'channel'
+      | 'raw'
+      | 'map'
+      | 'visualizer'
+      | 'search'
+      | 'trace'
+      | 'keydirectory',
     id: string
   ) => activeConversation?.type === type && activeConversation?.id === id;
 
@@ -737,6 +746,18 @@ export function Sidebar({
               type: 'search',
               id: 'search',
               name: 'Message Search',
+            }),
+        }),
+        renderSidebarActionRow({
+          key: 'tool-keydirectory',
+          active: isActive('keydirectory', 'keydirectory'),
+          icon: <KeyRound className="h-4 w-4" />,
+          label: 'Key Directory',
+          onClick: () =>
+            handleSelectConversation({
+              type: 'keydirectory',
+              id: 'keydirectory',
+              name: 'Key Directory',
             }),
         }),
         renderSidebarActionRow({

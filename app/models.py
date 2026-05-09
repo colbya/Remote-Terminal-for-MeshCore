@@ -976,6 +976,17 @@ class KeyDirectoryLookupResponse(BaseModel):
     )
 
 
+class KeyDirectoryListResponse(BaseModel):
+    """Response for GET /api/key-directory/list (paginated browse)."""
+
+    rows: list[AdvertObservation] = Field(
+        default_factory=list, description="One page of (key, name) rows"
+    )
+    total: int = Field(description="Total rows matching the filter, across all pages")
+    limit: int = Field(description="Page size used to produce this response")
+    offset: int = Field(description="Row offset used to produce this response")
+
+
 class KeyDirectoryStatsResponse(BaseModel):
     """Response for GET /api/key-directory/stats."""
 

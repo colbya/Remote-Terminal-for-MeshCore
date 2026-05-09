@@ -60,3 +60,56 @@ class TestKeyDirectoryRouter:
         async with client as c:
             resp = await c.get("/api/key-directory/lookup", params={"key_prefix": "ab"})
         assert resp.status_code == 400
+
+
+class TestKeyDirectoryListEndpoint:
+    @pytest.mark.asyncio
+    async def test_list_empty(self, test_db, client):
+        async with client as c:
+            resp = await c.get("/api/key-directory/list")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body == {"rows": [], "total": 0, "limit": 100, "offset": 0}
+
+    @pytest.mark.asyncio
+    async def test_list_returns_rows_with_total(self, test_db, client):
+        await AdvertObservationRepository.record(public_key="aa" * 32, name="Alice", timestamp=1000)
+        await AdvertObservationRepository.record(public_key="bb" * 32, name="Bob", timestamp=2000)
+        async with client as c:
+            resp = await c.get("/api/key-directory/list", params={"limit": 1})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["total"] == 2
+        assert body["limit"] == 1
+        assert len(body["rows"]) == 1
+        # Newest first.
+        assert body["rows"][0]["name"] == "Bob"
+
+    @pytest.mark.asyncio
+    async def test_list_q_filter(self, test_db, client):
+        await AdvertObservationRepository.record(public_key="aa" * 32, name="Alice", timestamp=1000)
+        await AdvertObservationRepository.record(public_key="bb" * 32, name="Bob", timestamp=1000)
+        async with client as c:
+            resp = await c.get("/api/key-directory/list", params={"q": "ali"})
+        assert resp.json()["total"] == 1
+
+    @pytest.mark.asyncio
+    async def test_list_conflicts_only(self, test_db, client):
+        await AdvertObservationRepository.record(public_key="aa" * 32, name="Alice", timestamp=1000)
+        await AdvertObservationRepository.record(public_key="cc" * 32, name="Alice", timestamp=2000)
+        await AdvertObservationRepository.record(public_key="bb" * 32, name="Bob", timestamp=1000)
+        async with client as c:
+            resp = await c.get("/api/key-directory/list", params={"conflicts_only": "true"})
+        assert resp.json()["total"] == 2
+
+    @pytest.mark.asyncio
+    async def test_list_invalid_role(self, test_db, client):
+        async with client as c:
+            resp = await c.get("/api/key-directory/list", params={"role": 99})
+        assert resp.status_code == 400
+
+    @pytest.mark.asyncio
+    async def test_list_limit_capped(self, test_db, client):
+        async with client as c:
+            resp = await c.get("/api/key-directory/list", params={"limit": 9999})
+        assert resp.status_code == 422
