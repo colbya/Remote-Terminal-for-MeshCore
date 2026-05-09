@@ -40,6 +40,8 @@ const TYPE_LABELS: Record<string, string> = {
   sqs: 'Amazon SQS',
   map_upload: 'Map Upload',
   helper_bot: 'Helper Bot',
+  key_directory_collector: 'Key Directory (Collector)',
+  key_directory_responder: 'Key Directory (Responder)',
 };
 
 const DEFAULT_COMMUNITY_PACKET_TOPIC_TEMPLATE = 'meshcore/{IATA}/{PUBLIC_KEY}/packets';
@@ -122,7 +124,9 @@ type DraftType =
   | 'sqs'
   | 'bot'
   | 'helper_bot'
-  | 'map_upload';
+  | 'map_upload'
+  | 'key_directory_collector'
+  | 'key_directory_responder';
 
 const DEFAULT_HELPER_BOT_RULE = {
   channel_key: '',
@@ -378,6 +382,39 @@ const CREATE_INTEGRATION_DEFINITIONS: readonly CreateIntegrationDefinition[] = [
         remote_pool_refresh_seconds: 3600,
       },
       scope: { messages: 'none', raw_packets: 'none' },
+    },
+  },
+  {
+    value: 'key_directory_collector',
+    savedType: 'key_directory_collector',
+    label: 'Key Directory Collector',
+    section: 'Key Directory',
+    description:
+      'Passively records advertisements (public_key + name) into a local directory. Survives contact deletion. We make NO authenticity claims — this is a log of what we heard. Pair with the Key Directory Responder to expose a query bot.',
+    defaultName: 'Key Directory Collector',
+    nameMode: 'fixed',
+    defaults: {
+      config: {
+        roles: [1, 2, 3, 4],
+      },
+      scope: { messages: 'none', raw_packets: 'all' },
+    },
+  },
+  {
+    value: 'key_directory_responder',
+    savedType: 'key_directory_responder',
+    label: 'Key Directory Responder',
+    section: 'Key Directory',
+    description:
+      'Answers ?key / ?name / ?history / ?conflicts / ?stats / ?help queries about the local directory. Replies in the same context (DM → DM, channel → channel). Restrict to specific channels via scope to keep RF noise low.',
+    defaultName: 'Key Directory Responder',
+    nameMode: 'fixed',
+    defaults: {
+      config: {
+        prefixes: ['?', '!'],
+        cooldown_seconds: 30,
+      },
+      scope: { messages: 'all', raw_packets: 'none' },
     },
   },
 ];
@@ -1921,6 +1958,147 @@ function BotConfigEditor({
           prevent repeater collision.
         </p>
       </div>
+    </div>
+  );
+}
+
+function KeyDirectoryCollectorConfigEditor({
+  config,
+  onChange,
+}: {
+  config: Record<string, unknown>;
+  onChange: (config: Record<string, unknown>) => void;
+}) {
+  const allRoles: { value: number; label: string }[] = [
+    { value: 1, label: 'Client' },
+    { value: 2, label: 'Repeater' },
+    { value: 3, label: 'Room' },
+    { value: 4, label: 'Sensor' },
+  ];
+  const selected = new Set(
+    Array.isArray(config.roles)
+      ? (config.roles as unknown[]).filter((v): v is number => typeof v === 'number')
+      : [1, 2, 3, 4]
+  );
+
+  const toggle = (role: number) => {
+    const next = new Set(selected);
+    if (next.has(role)) next.delete(role);
+    else next.add(role);
+    if (next.size === 0) return; // refuse empty selection — collector would be a no-op
+    onChange({ ...config, roles: Array.from(next).sort() });
+  };
+
+  return (
+    <div className="space-y-3">
+      <p className="text-[0.8125rem] text-muted-foreground">
+        Records every named advertisement we hear into the local Key Directory. The directory stores
+        each <em>(public_key, name)</em> pair we&apos;ve ever observed, with first/last-seen
+        timestamps and observation counts. We make <strong>no authenticity claims</strong> — this is
+        a log of what we heard, nothing more. Pair with the Key Directory Responder to answer
+        queries from the radio.
+      </p>
+
+      <div className="space-y-2">
+        <Label>Device roles to record</Label>
+        <div className="flex flex-wrap gap-3">
+          {allRoles.map((r) => (
+            <label key={r.value} className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={selected.has(r.value)}
+                onChange={() => toggle(r.value)}
+                className="h-4 w-4 rounded border-border"
+              />
+              <span className="text-sm">{r.label}</span>
+            </label>
+          ))}
+        </div>
+        <p className="text-[0.8125rem] text-muted-foreground">
+          Adverts from any selected role are recorded. Default is all four.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function KeyDirectoryResponderConfigEditor({
+  config,
+  scope,
+  onChange,
+  onScopeChange,
+}: {
+  config: Record<string, unknown>;
+  scope: Record<string, unknown>;
+  onChange: (config: Record<string, unknown>) => void;
+  onScopeChange: (scope: Record<string, unknown>) => void;
+}) {
+  const prefixes = Array.isArray(config.prefixes)
+    ? (config.prefixes as string[]).join(', ')
+    : '?, !';
+  const cooldown =
+    typeof config.cooldown_seconds === 'number' ? config.cooldown_seconds : 30;
+
+  const handlePrefixesChange = (text: string) => {
+    const parts = text
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    onChange({ ...config, prefixes: parts });
+  };
+
+  return (
+    <div className="space-y-3">
+      <p className="text-[0.8125rem] text-muted-foreground">
+        Answers Key Directory queries from radio users. Commands are{' '}
+        <code>?key &lt;hex&gt;</code>, <code>?name &lt;name&gt;</code>,{' '}
+        <code>?history &lt;hex&gt;</code>, <code>?conflicts &lt;name&gt;</code>,{' '}
+        <code>?stats</code>, <code>?help</code>. Replies in the same context (DM → DM, channel →
+        channel). Use the scope below to restrict the responder to specific channels and reduce RF
+        noise. Requires the Key Directory Collector to be running to populate the directory.
+      </p>
+
+      <div className="space-y-2">
+        <Label htmlFor="fanout-keydir-prefixes">Command prefixes (comma-separated)</Label>
+        <Input
+          id="fanout-keydir-prefixes"
+          type="text"
+          placeholder="?, !"
+          value={prefixes}
+          onChange={(e) => handlePrefixesChange(e.target.value)}
+        />
+        <p className="text-[0.8125rem] text-muted-foreground">
+          Each prefix character/string is checked at the start of an incoming message. First entry
+          is shown in <code>?help</code> output.
+        </p>
+      </div>
+
+      <div className="space-y-2">
+        <Label htmlFor="fanout-keydir-cooldown">Per-sender cooldown (seconds)</Label>
+        <Input
+          id="fanout-keydir-cooldown"
+          type="number"
+          min="0"
+          max="3600"
+          step="1"
+          placeholder="30"
+          value={getNumberInputValue(cooldown, 30)}
+          onChange={(e) =>
+            onChange({
+              ...config,
+              cooldown_seconds: parseIntegerInputValue(e.target.value),
+            })
+          }
+        />
+        <p className="text-[0.8125rem] text-muted-foreground">
+          Minimum seconds between replies to the same sender. The shared 2-second bot send lock
+          still applies globally. 0 disables per-sender throttling.
+        </p>
+      </div>
+
+      <Separator />
+
+      <ScopeSelector scope={scope} onChange={onScopeChange} />
     </div>
   );
 }
@@ -3655,6 +3833,19 @@ export function SettingsFanoutSection({
 
         {detailType === 'helper_bot' && (
           <HelperBotConfigEditor config={editConfig} onChange={setEditConfig} />
+        )}
+
+        {detailType === 'key_directory_collector' && (
+          <KeyDirectoryCollectorConfigEditor config={editConfig} onChange={setEditConfig} />
+        )}
+
+        {detailType === 'key_directory_responder' && (
+          <KeyDirectoryResponderConfigEditor
+            config={editConfig}
+            scope={editScope}
+            onChange={setEditConfig}
+            onScopeChange={setEditScope}
+          />
         )}
 
         <Separator />

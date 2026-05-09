@@ -29,6 +29,7 @@ def cleanup_test_db_dir():
 async def test_db():
     """Create an in-memory test database with schema + migrations."""
     from app.repository import (
+        advert_observations,
         channels,
         contacts,
         messages,
@@ -49,6 +50,7 @@ async def test_db():
         settings,
         fanout_repo,
         repeater_telemetry,
+        advert_observations,
     ]
     originals = [(mod, mod.db) for mod in submodules]
 

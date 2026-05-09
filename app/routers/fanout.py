@@ -26,6 +26,8 @@ _VALID_TYPES = {
     "sqs",
     "map_upload",
     "helper_bot",
+    "key_directory_collector",
+    "key_directory_responder",
 }
 
 _HELPER_BOT_CHANNEL_KEY_RE = re.compile(r"^[0-9A-Fa-f]{32}$")
@@ -114,6 +116,10 @@ def _validate_and_normalize_config(config_type: str, config: dict) -> dict:
         _validate_mqtt_ha_config(normalized)
     elif config_type == "helper_bot":
         _validate_helper_bot_config(normalized)
+    elif config_type == "key_directory_collector":
+        _validate_key_directory_collector_config(normalized)
+    elif config_type == "key_directory_responder":
+        _validate_key_directory_responder_config(normalized)
 
     return normalized
 
@@ -474,17 +480,73 @@ def _validate_helper_bot_config(config: dict) -> None:
         )
 
 
+def _validate_key_directory_collector_config(config: dict) -> None:
+    """Validate key_directory_collector config blob (roles allowlist)."""
+    roles = config.get("roles")
+    if roles is None:
+        return
+    if not isinstance(roles, list):
+        raise HTTPException(status_code=400, detail="roles must be a list of integers")
+    cleaned: list[int] = []
+    for entry in roles:
+        if not isinstance(entry, int) or entry not in (1, 2, 3, 4):
+            raise HTTPException(
+                status_code=400,
+                detail="roles entries must be integers in {1,2,3,4}",
+            )
+        cleaned.append(entry)
+    config["roles"] = cleaned
+
+
+def _validate_key_directory_responder_config(config: dict) -> None:
+    """Validate key_directory_responder config blob (prefixes, cooldown)."""
+    prefixes = config.get("prefixes")
+    if prefixes is not None:
+        if not isinstance(prefixes, list) or not all(isinstance(p, str) for p in prefixes):
+            raise HTTPException(
+                status_code=400,
+                detail="prefixes must be a list of strings",
+            )
+        cleaned = [p.strip() for p in prefixes if p.strip()]
+        if not cleaned:
+            raise HTTPException(
+                status_code=400,
+                detail="prefixes must contain at least one non-empty entry",
+            )
+        if len(cleaned) > 8:
+            raise HTTPException(status_code=400, detail="prefixes: at most 8 entries")
+        config["prefixes"] = cleaned
+
+    cooldown = config.get("cooldown_seconds", 30)
+    try:
+        cooldown_int = int(cooldown)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=400,
+            detail="cooldown_seconds must be an integer",
+        ) from None
+    if cooldown_int < 0 or cooldown_int > 3600:
+        raise HTTPException(
+            status_code=400,
+            detail="cooldown_seconds must be between 0 and 3600",
+        )
+    config["cooldown_seconds"] = cooldown_int
+
+
 def _enforce_scope(config_type: str, scope: dict) -> dict:
     """Enforce type-specific scope constraints. Returns normalized scope."""
     if config_type == "mqtt_community":
         return {"messages": "none", "raw_packets": "all"}
     if config_type == "map_upload":
         return {"messages": "none", "raw_packets": "all"}
+    if config_type == "key_directory_collector":
+        # Collector is a passive listener on raw adverts only.
+        return {"messages": "none", "raw_packets": "all"}
     if config_type == "bot":
         return {"messages": "all", "raw_packets": "none"}
     if config_type == "helper_bot":
         return {"messages": "none", "raw_packets": "none"}
-    if config_type in ("webhook", "apprise", "mqtt_ha"):
+    if config_type in ("webhook", "apprise", "mqtt_ha", "key_directory_responder"):
         messages = scope.get("messages", "all")
         if messages not in ("all", "none") and not isinstance(messages, dict):
             raise HTTPException(

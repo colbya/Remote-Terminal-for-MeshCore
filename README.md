@@ -8,6 +8,7 @@ Connect your radio over Serial, TCP, or BLE, and then you can:
 * Cache all received packets, decrypting as you gain keys
 * Run multiple Python bots that can analyze messages and respond to DMs and channels
 * Schedule periodic helper announcements (channel tips, getting-started reminders, weekly net info) to broadcast on configured channels
+* Build a local Key Directory of every (public_key, name) pair you've heard, with a built-in query bot that answers `?key`/`?name`/`?history`/`?conflicts`/`?stats` over the mesh and surfaces rebrand history and impersonation conflicts
 * Monitor unlimited contacts and channels (radio limits don't apply -- packets are decrypted server-side)
 * Access your radio remotely over your network or VPN
 * Search for hashtag channel names for channels you don't have keys for yet
@@ -17,7 +18,7 @@ Connect your radio over Serial, TCP, or BLE, and then you can:
 
 For advanced setup and troubleshooting see [README_ADVANCED.md](README_ADVANCED.md). If you plan to contribute, read [CONTRIBUTING.md](CONTRIBUTING.md).
 
-**Warning:** This app is for trusted environments only. _Do not put this on an untrusted network, or open it to the public._ You can optionally set `MESHCORE_BASIC_AUTH_USERNAME` and `MESHCORE_BASIC_AUTH_PASSWORD` for app-wide HTTP Basic auth, but that is only a coarse gate and must be paired with HTTPS. The bots can execute arbitrary Python code which means anyone who gets access to the app can, too. To completely disable the bot system, start the server with `MESHCORE_DISABLE_BOTS=true` — this prevents all bot execution and blocks bot configuration changes via the API. If you need stronger access control, consider using a reverse proxy like Nginx, or extending FastAPI; full access control and user management are outside the scope of this app.
+**Warning:** This app is for trusted environments only. _Do not put this on an untrusted network, or open it to the public._ You can optionally set `MESHCORE_BASIC_AUTH_USERNAME` and `MESHCORE_BASIC_AUTH_PASSWORD` for app-wide HTTP Basic auth, but that is only a coarse gate and must be paired with HTTPS. The bots can execute arbitrary Python code which means anyone who gets access to the app can, too. To completely disable the bot system, start the server with `MESHCORE_DISABLE_BOTS=true` — this prevents all bot execution and blocks bot configuration changes via the API. Note that `MESHCORE_DISABLE_BOTS` only affects user-code Python bots; built-in fanout modules such as the Key Directory Responder do not run user code and are configured/disabled through the normal fanout settings instead. If you need stronger access control, consider using a reverse proxy like Nginx, or extending FastAPI; full access control and user management are outside the scope of this app.
 
 ![Screenshot of the application's web interface](app_screenshot.png)
 

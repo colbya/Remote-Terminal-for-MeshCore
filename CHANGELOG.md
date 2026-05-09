@@ -1,6 +1,7 @@
 ## [Unreleased]
 
 * Feature: Helper Bot — schedule curated tips and reminders broadcast to channels at configurable intervals, with optional shared remote message pool
+* Feature: Key Directory — two new fanout integrations record (public_key, name) advert observations into a local append-only directory and answer ?key/?name/?history/?conflicts/?stats queries from radio users. Cross-name discovery (rebrand history) and conflict detection (impersonation flag) included; replies sized for a single LoRa packet. Independent of contacts, so observations survive contact deletion. Exposed as REST under /api/key-directory/lookup and /stats. We make no authenticity claims — this is a log of what we heard.
 
 ## [3.13.0] - 2026-04-30
 

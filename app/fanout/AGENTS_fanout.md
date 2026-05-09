@@ -143,6 +143,20 @@ Amazon SQS delivery. Config blob:
 - Publishes a JSON envelope of the form `{"event_type":"message"|"raw_packet","data":...}`
 - Supports both decoded messages and raw packets via normal scope selection
 
+### key_directory_collector (key_directory_collector.py)
+Passively records every named ADVERT into the `advert_observations` table — an append-only log of (public_key, name) pairs heard from RF. Independent of `contacts`, so observations survive contact deletion. Cross-name discovery (rebrand history) and conflict detection (impersonation) fall out naturally because each distinct (key, name) pair gets its own row. Config blob:
+- `roles` — list of MeshCore device roles to record. Default `[1, 2, 3, 4]` (all known roles). Set `[2, 3]` to mirror map_upload (repeaters + rooms only).
+- Scope is fixed: `{"messages": "none", "raw_packets": "all"}`.
+- Makes NO authenticity claims — Ed25519 signatures on adverts are not verified here.
+
+### key_directory_responder (key_directory_responder.py)
+Answers Key Directory queries from radio users. Listens on `on_message`, parses commands, replies in the same context (DM → DM, channel → channel). Pair with `key_directory_collector` to populate the directory. Reply text is truncated to ~190 bytes (single LoRa packet). Config blob:
+- `prefixes` — list of command prefix strings; default `["?", "!"]`. First entry shown in `?help` output.
+- `cooldown_seconds` — minimum seconds between replies to the same sender (default `30`; `0` disables per-sender throttling). The shared 2-second bot-send lock still applies globally.
+- Scope is operator-configurable (`messages: all|none|filter`) so the responder can be confined to specific channels. Raw packets always disabled.
+
+Commands supported: `?key <hex prefix>`, `?name <name>`, `?history <hex prefix>`, `?conflicts <name>`, `?stats`, `?help`.
+
 ### map_upload (map_upload.py)
 Uploads heard repeater and room-server advertisements to map.meshcore.io. Config blob:
 - `api_url` (optional, default `""`) — upload endpoint; empty falls back to the public map.meshcore.io API
@@ -367,6 +381,11 @@ Migrations:
 - `app/fanout/sqs.py` — Amazon SQS fanout module
 - `app/fanout/map_upload.py` — Map Upload fanout module
 - `app/fanout/helper_bot.py` — Helper Bot fanout module (scheduled channel announcements)
+- `app/fanout/key_directory_collector.py` — Key Directory Collector fanout module
+- `app/fanout/key_directory_responder.py` — Key Directory Responder fanout module
+- `app/services/key_directory_helpers.py` — pure-function command parser and reply builders
+- `app/repository/advert_observations.py` — repository for the Key Directory observation log
+- `app/routers/key_directory.py` — REST endpoints (`/api/key-directory/lookup`, `/api/key-directory/stats`)
 - `app/repository/fanout.py` — Database CRUD
 - `app/routers/fanout.py` — REST API
 - `app/websocket.py` — `broadcast_event()` dispatches to fanout

@@ -30,6 +30,8 @@ def _register_module_types() -> None:
     from app.fanout.apprise_mod import AppriseModule
     from app.fanout.bot import BotModule
     from app.fanout.helper_bot import HelperBotModule
+    from app.fanout.key_directory_collector import KeyDirectoryCollectorModule
+    from app.fanout.key_directory_responder import KeyDirectoryResponderModule
     from app.fanout.map_upload import MapUploadModule
     from app.fanout.mqtt_community import MqttCommunityModule
     from app.fanout.mqtt_ha import MqttHaModule
@@ -46,6 +48,8 @@ def _register_module_types() -> None:
     _MODULE_TYPES["sqs"] = SqsModule
     _MODULE_TYPES["map_upload"] = MapUploadModule
     _MODULE_TYPES["helper_bot"] = HelperBotModule
+    _MODULE_TYPES["key_directory_collector"] = KeyDirectoryCollectorModule
+    _MODULE_TYPES["key_directory_responder"] = KeyDirectoryResponderModule
 
 
 def _matches_filter(filter_value: Any, key: str) -> bool:

@@ -150,6 +150,20 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
     failure_count INTEGER DEFAULT 0,
     UNIQUE(endpoint)
 );
+
+CREATE TABLE IF NOT EXISTS advert_observations (
+    public_key    TEXT    NOT NULL,
+    name          TEXT    NOT NULL,
+    first_seen    INTEGER NOT NULL,
+    last_seen     INTEGER NOT NULL,
+    heard_count   INTEGER NOT NULL DEFAULT 1,
+    last_path     TEXT,
+    last_path_len INTEGER,
+    last_role     INTEGER,
+    last_lat      REAL,
+    last_lon      REAL,
+    PRIMARY KEY (public_key, name)
+);
 """
 
 # Indexes are created after migrations so that legacy databases have all
@@ -180,6 +194,10 @@ CREATE INDEX IF NOT EXISTS idx_contact_name_history_key
     ON contact_name_history(public_key, last_seen DESC);
 CREATE INDEX IF NOT EXISTS idx_repeater_telemetry_pk_ts
     ON repeater_telemetry_history(public_key, timestamp);
+CREATE INDEX IF NOT EXISTS idx_advert_obs_name_last_seen
+    ON advert_observations(name, last_seen DESC);
+CREATE INDEX IF NOT EXISTS idx_advert_obs_key_last_seen
+    ON advert_observations(public_key, last_seen DESC);
 """
 
 

@@ -30,7 +30,7 @@ app/
 ├── migrations/          # Schema migrations (SQLite user_version, per-version modules)
 ├── models.py            # Pydantic request/response models and typed write contracts (for example ContactUpsert)
 ├── version_info.py      # Unified version/build metadata resolution for debug + startup surfaces
-├── repository/          # Data access layer (contacts, channels, messages, raw_packets, settings, fanout, push_subscriptions, repeater_telemetry)
+├── repository/          # Data access layer (contacts, channels, messages, raw_packets, settings, fanout, push_subscriptions, repeater_telemetry, advert_observations)
 ├── services/            # Shared orchestration/domain services
 │   ├── messages.py              # Shared message creation, dedup, ACK application
 │   ├── message_send.py          # Direct send, channel send, resend workflows
@@ -76,6 +76,7 @@ app/
     ├── repeaters.py
     ├── statistics.py
     ├── push.py
+    ├── key_directory.py
     └── ws.py
 ```
 
@@ -288,6 +289,10 @@ Web Push is a standalone subsystem in `app/push/`, separate from the fanout modu
 - `POST /push/subscriptions/{id}/test` — send test notification
 - `GET /push/conversations` — global list of push-enabled conversation state keys
 - `POST /push/conversations/toggle` — add or remove a conversation from the global push list
+
+### Key Directory
+- `GET /key-directory/lookup` — look up advert observations by `name` or `key_prefix` (exactly one required); name lookups also return `sibling_names` (rebrand history) and `distinct_keys` (>1 indicates impersonation conflict). Backed by the `advert_observations` table populated by the Key Directory Collector fanout module.
+- `GET /key-directory/stats` — aggregate counts for the local directory (total pairs, distinct keys/names, total observations, pairs in the last 1h/24h)
 
 ### WebSocket
 - `WS /ws`
