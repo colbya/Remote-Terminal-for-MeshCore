@@ -1,3 +1,7 @@
+## [Unreleased]
+
+* Feature: Helper Bot — schedule curated tips and reminders broadcast to channels at configurable intervals, with optional shared remote message pool
+
 ## [3.13.0] - 2026-04-30
 
 * Feature: Error counts included in repeater telemetry

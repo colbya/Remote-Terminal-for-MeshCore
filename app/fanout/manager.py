@@ -29,6 +29,7 @@ def _register_module_types() -> None:
         return
     from app.fanout.apprise_mod import AppriseModule
     from app.fanout.bot import BotModule
+    from app.fanout.helper_bot import HelperBotModule
     from app.fanout.map_upload import MapUploadModule
     from app.fanout.mqtt_community import MqttCommunityModule
     from app.fanout.mqtt_ha import MqttHaModule
@@ -44,6 +45,7 @@ def _register_module_types() -> None:
     _MODULE_TYPES["apprise"] = AppriseModule
     _MODULE_TYPES["sqs"] = SqsModule
     _MODULE_TYPES["map_upload"] = MapUploadModule
+    _MODULE_TYPES["helper_bot"] = HelperBotModule
 
 
 def _matches_filter(filter_value: Any, key: str) -> bool:

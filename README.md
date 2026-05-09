@@ -7,6 +7,7 @@ Connect your radio over Serial, TCP, or BLE, and then you can:
 * Send and receive DMs and channel messages
 * Cache all received packets, decrypting as you gain keys
 * Run multiple Python bots that can analyze messages and respond to DMs and channels
+* Schedule periodic helper announcements (channel tips, getting-started reminders, weekly net info) to broadcast on configured channels
 * Monitor unlimited contacts and channels (radio limits don't apply -- packets are decrypted server-side)
 * Access your radio remotely over your network or VPN
 * Search for hashtag channel names for channels you don't have keys for yet
