@@ -134,7 +134,7 @@ describe('SettingsFanoutSection', () => {
     const optionButtons = within(dialog)
       .getAllByRole('button')
       .filter((button) => button.hasAttribute('aria-pressed'));
-    expect(optionButtons).toHaveLength(11);
+    expect(optionButtons).toHaveLength(12);
     expect(within(dialog).getByRole('button', { name: 'Close' })).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Create' })).toBeInTheDocument();
     expect(
@@ -168,6 +168,9 @@ describe('SettingsFanoutSection', () => {
     ).toBeInTheDocument();
     expect(
       within(dialog).getByRole('button', { name: startsWithAccessibleName('Map Upload') })
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', { name: startsWithAccessibleName('Helper Bot') })
     ).toBeInTheDocument();
     expect(within(dialog).getByRole('heading', { level: 3 })).toBeInTheDocument();
 
@@ -1189,6 +1192,89 @@ describe('SettingsFanoutSection', () => {
         scope: { messages: 'none', raw_packets: 'all' },
         enabled: true,
       })
+    );
+  });
+
+  it('helper bot editor lets you add a rule, edit messages, and saves normalized config', async () => {
+    const channelKey = 'AB'.repeat(16); // 32 hex chars (lowercase)
+    mockedApi.getChannels.mockResolvedValue([
+      {
+        key: channelKey,
+        name: '#getting_started',
+        is_hashtag: true,
+        on_radio: true,
+        flood_scope_override: null,
+        path_hash_mode_override: null,
+        last_read_at: 0,
+        favorite: false,
+        muted: false,
+      },
+    ]);
+
+    const createdConfig: FanoutConfig = {
+      id: 'helper-1',
+      type: 'helper_bot',
+      name: 'Helper Bot 1',
+      enabled: true,
+      config: {
+        channels: [],
+        remote_pool_url: '',
+        remote_pool_refresh_seconds: 3600,
+      },
+      scope: { messages: 'none', raw_packets: 'none' },
+      sort_order: 0,
+      created_at: 3000,
+    };
+    mockedApi.createFanoutConfig.mockResolvedValue(createdConfig);
+    mockedApi.getFanoutConfigs.mockResolvedValueOnce([]).mockResolvedValueOnce([createdConfig]);
+
+    renderSection();
+    await openCreateIntegrationDialog();
+    selectCreateIntegration('Helper Bot');
+    confirmCreateIntegration();
+    await waitFor(() => expect(screen.getByText('← Back to list')).toBeInTheDocument());
+
+    // Default config seeds one rule.
+    expect(screen.getByText(/Rule 1/)).toBeInTheDocument();
+
+    // Add a second rule, then remove it.
+    fireEvent.click(screen.getByRole('button', { name: 'Add channel rule' }));
+    expect(screen.getByText(/Rule 2/)).toBeInTheDocument();
+    const removeButtons = screen.getAllByRole('button', { name: 'Remove' });
+    fireEvent.click(removeButtons[removeButtons.length - 1]);
+    expect(screen.queryByText(/Rule 2/)).not.toBeInTheDocument();
+
+    // Pick the channel and edit Rule 1's messages textarea.
+    const channelSelect = screen.getByLabelText('Target channel') as HTMLSelectElement;
+    fireEvent.change(channelSelect, { target: { value: channelKey } });
+
+    const messagesField = screen.getByLabelText('Messages (one per line)') as HTMLTextAreaElement;
+    fireEvent.change(messagesField, {
+      target: { value: 'Tip one\nTip two\n\nTip three' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save as Enabled' }));
+
+    await waitFor(() =>
+      expect(mockedApi.createFanoutConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'helper_bot',
+          scope: { messages: 'none', raw_packets: 'none' },
+          enabled: true,
+          config: expect.objectContaining({
+            channels: [
+              expect.objectContaining({
+                channel_key: channelKey.toUpperCase(),
+                rotation: 'sequential',
+                messages: ['Tip one', 'Tip two', 'Tip three'],
+                use_remote_pool: false,
+              }),
+            ],
+            remote_pool_url: '',
+            remote_pool_refresh_seconds: 3600,
+          }),
+        })
+      )
     );
   });
 

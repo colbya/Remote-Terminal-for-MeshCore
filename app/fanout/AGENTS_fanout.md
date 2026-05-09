@@ -156,6 +156,13 @@ Geofence notes:
 - Requires the radio to have `ENABLE_PRIVATE_KEY_EXPORT=1` firmware to sign uploads.
 - Scope is always `{"messages": "none", "raw_packets": "all"}` — only raw RF packets are processed.
 
+### helper_bot (helper_bot.py)
+Periodically broadcasts curated tips (e.g. join `#getting_started`, weekly net reminders, local website/Discord links) to channels. Unlike the reactive `bot` type, this module owns its own asyncio ticker and emits — it does not consume any of the event hooks. Per-rule scheduling, rotation cursor, and `last_send_at` are kept in-memory; a server restart at most causes one duplicated broadcast on the next tick. Config blob:
+- `channels` — list of per-channel rules, each with `channel_key`, `interval_seconds` (>= 60), `skip_if_active_within_seconds` (0 disables), `rotation` (`sequential` or `random`), `messages` (list of strings), `use_remote_pool` (bool)
+- `remote_pool_url` (optional) — HTTPS URL returning a JSON array of strings; merged into rotation for any rule with `use_remote_pool=true`. Fetched on a TTL; falls back silently to local messages on failure
+- `remote_pool_refresh_seconds` (default `3600`) — TTL for the remote pool cache
+- Scope is always `{"messages": "none", "raw_packets": "none"}` — the module is purely an emitter.
+
 ## Adding a New Integration Type
 
 ### Step-by-step checklist
@@ -359,6 +366,7 @@ Migrations:
 - `app/fanout/apprise_mod.py` — Apprise fanout module
 - `app/fanout/sqs.py` — Amazon SQS fanout module
 - `app/fanout/map_upload.py` — Map Upload fanout module
+- `app/fanout/helper_bot.py` — Helper Bot fanout module (scheduled channel announcements)
 - `app/repository/fanout.py` — Database CRUD
 - `app/routers/fanout.py` — REST API
 - `app/websocket.py` — `broadcast_event()` dispatches to fanout

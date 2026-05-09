@@ -25,7 +25,12 @@ _VALID_TYPES = {
     "apprise",
     "sqs",
     "map_upload",
+    "helper_bot",
 }
+
+_HELPER_BOT_CHANNEL_KEY_RE = re.compile(r"^[0-9A-Fa-f]{32}$")
+_HELPER_BOT_VALID_ROTATIONS = {"sequential", "random"}
+_HELPER_BOT_MIN_INTERVAL_SECONDS = 60
 
 _IATA_RE = re.compile(r"^[A-Z]{3}$")
 _DEFAULT_COMMUNITY_MQTT_TOPIC_TEMPLATE = "meshcore/{IATA}/{PUBLIC_KEY}/packets"
@@ -107,6 +112,8 @@ def _validate_and_normalize_config(config_type: str, config: dict) -> dict:
         _validate_map_upload_config(normalized)
     elif config_type == "mqtt_ha":
         _validate_mqtt_ha_config(normalized)
+    elif config_type == "helper_bot":
+        _validate_helper_bot_config(normalized)
 
     return normalized
 
@@ -361,6 +368,112 @@ def _validate_mqtt_ha_config(config: dict) -> None:
             raise HTTPException(status_code=400, detail=f"{field} must be a list of public keys")
 
 
+def _validate_helper_bot_config(config: dict) -> None:
+    """Validate and normalize helper_bot config blob."""
+    channels = config.get("channels", [])
+    if not isinstance(channels, list):
+        raise HTTPException(status_code=400, detail="channels must be a list")
+
+    seen_keys: set[str] = set()
+    normalized_rules: list[dict] = []
+    for index, rule in enumerate(channels):
+        if not isinstance(rule, dict):
+            raise HTTPException(status_code=400, detail=f"channels[{index}] must be an object")
+
+        key = str(rule.get("channel_key", "")).strip()
+        if not _HELPER_BOT_CHANNEL_KEY_RE.fullmatch(key):
+            raise HTTPException(
+                status_code=400,
+                detail=(f"channels[{index}].channel_key must be 32 hex characters"),
+            )
+        key = key.upper()
+        if key in seen_keys:
+            raise HTTPException(
+                status_code=400,
+                detail=f"channels[{index}].channel_key duplicates an earlier rule",
+            )
+        seen_keys.add(key)
+
+        interval = rule.get("interval_seconds")
+        if not isinstance(interval, int) or interval < _HELPER_BOT_MIN_INTERVAL_SECONDS:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"channels[{index}].interval_seconds must be an integer "
+                    f">= {_HELPER_BOT_MIN_INTERVAL_SECONDS}"
+                ),
+            )
+
+        skip_window = rule.get("skip_if_active_within_seconds", 0)
+        if not isinstance(skip_window, int) or skip_window < 0:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"channels[{index}].skip_if_active_within_seconds must be "
+                    "a non-negative integer"
+                ),
+            )
+
+        rotation = str(rule.get("rotation", "sequential"))
+        if rotation not in _HELPER_BOT_VALID_ROTATIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=(f"channels[{index}].rotation must be 'sequential' or 'random'"),
+            )
+
+        messages = rule.get("messages", [])
+        if not isinstance(messages, list) or not all(isinstance(m, str) for m in messages):
+            raise HTTPException(
+                status_code=400,
+                detail=f"channels[{index}].messages must be a list of strings",
+            )
+        cleaned_messages = [m for m in messages if m.strip()]
+        use_remote_pool = bool(rule.get("use_remote_pool", False))
+        if not cleaned_messages and not use_remote_pool:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"channels[{index}] must have at least one non-empty message "
+                    "or set use_remote_pool=true"
+                ),
+            )
+
+        normalized_rules.append(
+            {
+                "channel_key": key,
+                "interval_seconds": interval,
+                "skip_if_active_within_seconds": skip_window,
+                "rotation": rotation,
+                "messages": cleaned_messages,
+                "use_remote_pool": use_remote_pool,
+            }
+        )
+
+    config["channels"] = normalized_rules
+
+    remote_url = str(config.get("remote_pool_url", "") or "").strip()
+    if remote_url and not remote_url.startswith(("http://", "https://")):
+        raise HTTPException(
+            status_code=400,
+            detail="remote_pool_url must start with http:// or https://",
+        )
+    config["remote_pool_url"] = remote_url
+
+    refresh = config.get("remote_pool_refresh_seconds", 3600)
+    if not isinstance(refresh, int) or refresh < 60:
+        raise HTTPException(
+            status_code=400,
+            detail="remote_pool_refresh_seconds must be an integer >= 60",
+        )
+    config["remote_pool_refresh_seconds"] = refresh
+
+    if any(rule["use_remote_pool"] for rule in normalized_rules) and not remote_url:
+        raise HTTPException(
+            status_code=400,
+            detail="remote_pool_url is required when any rule has use_remote_pool=true",
+        )
+
+
 def _enforce_scope(config_type: str, scope: dict) -> dict:
     """Enforce type-specific scope constraints. Returns normalized scope."""
     if config_type == "mqtt_community":
@@ -369,6 +482,8 @@ def _enforce_scope(config_type: str, scope: dict) -> dict:
         return {"messages": "none", "raw_packets": "all"}
     if config_type == "bot":
         return {"messages": "all", "raw_packets": "none"}
+    if config_type == "helper_bot":
+        return {"messages": "none", "raw_packets": "none"}
     if config_type in ("webhook", "apprise", "mqtt_ha"):
         messages = scope.get("messages", "all")
         if messages not in ("all", "none") and not isinstance(messages, dict):

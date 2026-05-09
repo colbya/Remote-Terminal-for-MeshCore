@@ -39,6 +39,7 @@ const TYPE_LABELS: Record<string, string> = {
   apprise: 'Apprise',
   sqs: 'Amazon SQS',
   map_upload: 'Map Upload',
+  helper_bot: 'Helper Bot',
 };
 
 const DEFAULT_COMMUNITY_PACKET_TOPIC_TEMPLATE = 'meshcore/{IATA}/{PUBLIC_KEY}/packets';
@@ -120,7 +121,20 @@ type DraftType =
   | 'apprise'
   | 'sqs'
   | 'bot'
+  | 'helper_bot'
   | 'map_upload';
+
+const DEFAULT_HELPER_BOT_RULE = {
+  channel_key: '',
+  interval_seconds: 21600,
+  skip_if_active_within_seconds: 1800,
+  rotation: 'sequential' as 'sequential' | 'random',
+  messages: [
+    'Welcome to the local mesh! Try joining #getting_started for setup tips.',
+    'Common channels worth adding: #weather, #emergency, #bot, #public.',
+  ],
+  use_remote_pool: false,
+};
 
 type CreateIntegrationDefinition = {
   value: DraftType;
@@ -348,6 +362,24 @@ const CREATE_INTEGRATION_DEFINITIONS: readonly CreateIntegrationDefinition[] = [
       scope: { messages: 'none', raw_packets: 'all' },
     },
   },
+  {
+    value: 'helper_bot',
+    savedType: 'helper_bot',
+    label: 'Helper Bot',
+    section: 'Automation',
+    description:
+      'Periodically broadcasts curated tips (e.g. "join #getting_started", local website/Discord links, weekly net reminders) to channels you select. Per-channel intervals and message lists; optional remote JSON pool to share tips across operators.',
+    defaultName: 'Helper Bot',
+    nameMode: 'counted',
+    defaults: {
+      config: {
+        channels: [structuredClone(DEFAULT_HELPER_BOT_RULE)],
+        remote_pool_url: '',
+        remote_pool_refresh_seconds: 3600,
+      },
+      scope: { messages: 'none', raw_packets: 'none' },
+    },
+  },
 ];
 
 const CREATE_INTEGRATION_DEFINITIONS_BY_VALUE = Object.fromEntries(
@@ -423,6 +455,52 @@ function normalizeIntegrationConfigForSave(
       const parsed = Number.parseFloat(radius);
       normalized.geofence_radius_km = Number.isNaN(parsed) ? 0 : parsed;
     }
+  }
+
+  if (configType === 'helper_bot') {
+    const channels = Array.isArray(normalized.channels) ? (normalized.channels as unknown[]) : [];
+    normalized.channels = channels.map((rawRule) => {
+      const rule = (rawRule as Record<string, unknown>) ?? {};
+      const intervalRaw = rule.interval_seconds;
+      const interval =
+        typeof intervalRaw === 'string'
+          ? Number.parseInt(intervalRaw, 10)
+          : typeof intervalRaw === 'number'
+            ? intervalRaw
+            : 3600;
+      const skipRaw = rule.skip_if_active_within_seconds;
+      const skip =
+        typeof skipRaw === 'string'
+          ? Number.parseInt(skipRaw, 10)
+          : typeof skipRaw === 'number'
+            ? skipRaw
+            : 0;
+      const messagesRaw = rule.messages;
+      const messages = Array.isArray(messagesRaw)
+        ? (messagesRaw as unknown[])
+            .map((m) => (typeof m === 'string' ? m.trim() : ''))
+            .filter((m) => m.length > 0)
+        : [];
+      return {
+        channel_key: typeof rule.channel_key === 'string' ? rule.channel_key.toUpperCase() : '',
+        interval_seconds: Number.isNaN(interval) ? 3600 : interval,
+        skip_if_active_within_seconds: Number.isNaN(skip) ? 0 : skip,
+        rotation: rule.rotation === 'random' ? 'random' : 'sequential',
+        messages,
+        use_remote_pool: !!rule.use_remote_pool,
+      };
+    });
+
+    const refreshRaw = normalized.remote_pool_refresh_seconds;
+    const refresh =
+      typeof refreshRaw === 'string'
+        ? Number.parseInt(refreshRaw, 10)
+        : typeof refreshRaw === 'number'
+          ? refreshRaw
+          : 3600;
+    normalized.remote_pool_refresh_seconds = Number.isNaN(refresh) ? 3600 : refresh;
+    normalized.remote_pool_url =
+      typeof normalized.remote_pool_url === 'string' ? normalized.remote_pool_url.trim() : '';
   }
 
   return normalized;
@@ -711,7 +789,11 @@ function getDefaultIntegrationName(type: string, configs: FanoutConfig[]) {
 
 function getStatusLabel(status: string | undefined, type?: string) {
   if (status === 'connected')
-    return type === 'bot' || type === 'webhook' || type === 'apprise' || type === 'map_upload'
+    return type === 'bot' ||
+      type === 'webhook' ||
+      type === 'apprise' ||
+      type === 'map_upload' ||
+      type === 'helper_bot'
       ? 'Active'
       : 'Connected';
   if (status === 'error') return 'Error';
@@ -1985,6 +2067,309 @@ function MapUploadConfigEditor({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+type HelperBotRule = {
+  channel_key: string;
+  interval_seconds: number | string;
+  skip_if_active_within_seconds: number | string;
+  rotation: 'sequential' | 'random';
+  messages: string[];
+  use_remote_pool: boolean;
+};
+
+function getHelperBotRules(config: Record<string, unknown>): HelperBotRule[] {
+  const raw = Array.isArray(config.channels) ? (config.channels as unknown[]) : [];
+  return raw.map((entry) => {
+    const r = (entry as Record<string, unknown>) ?? {};
+    const messagesRaw = Array.isArray(r.messages) ? (r.messages as unknown[]) : [];
+    return {
+      channel_key: typeof r.channel_key === 'string' ? r.channel_key : '',
+      interval_seconds:
+        typeof r.interval_seconds === 'number' || typeof r.interval_seconds === 'string'
+          ? r.interval_seconds
+          : 3600,
+      skip_if_active_within_seconds:
+        typeof r.skip_if_active_within_seconds === 'number' ||
+        typeof r.skip_if_active_within_seconds === 'string'
+          ? r.skip_if_active_within_seconds
+          : 0,
+      rotation: r.rotation === 'random' ? 'random' : 'sequential',
+      messages: messagesRaw.map((m) => (typeof m === 'string' ? m : '')),
+      use_remote_pool: !!r.use_remote_pool,
+    };
+  });
+}
+
+function HelperBotConfigEditor({
+  config,
+  onChange,
+}: {
+  config: Record<string, unknown>;
+  onChange: (config: Record<string, unknown>) => void;
+}) {
+  const [channels, setChannels] = useState<Channel[]>([]);
+
+  useEffect(() => {
+    api
+      .getChannels()
+      .then(setChannels)
+      .catch(() => setChannels([]));
+  }, []);
+
+  const rules = useMemo(() => getHelperBotRules(config), [config]);
+  const remotePoolUrl = (config.remote_pool_url as string) || '';
+  const remoteRefresh = config.remote_pool_refresh_seconds;
+  const anyUsesRemote = rules.some((r) => r.use_remote_pool);
+
+  const updateRule = useCallback(
+    (index: number, patch: Partial<HelperBotRule>) => {
+      const next = rules.map((r, i) => (i === index ? { ...r, ...patch } : r));
+      onChange({ ...config, channels: next });
+    },
+    [config, onChange, rules]
+  );
+
+  const addRule = useCallback(() => {
+    const next = [...rules, structuredClone(DEFAULT_HELPER_BOT_RULE)];
+    onChange({ ...config, channels: next });
+  }, [config, onChange, rules]);
+
+  const removeRule = useCallback(
+    (index: number) => {
+      const next = rules.filter((_, i) => i !== index);
+      onChange({ ...config, channels: next });
+    },
+    [config, onChange, rules]
+  );
+
+  return (
+    <div className="space-y-3">
+      <p className="text-[0.8125rem] text-muted-foreground">
+        Periodically broadcast curated tips to channels you select. Each rule has its own interval
+        and message list, so you can post low-frequency announcements on the public channel and
+        higher-frequency tutorials on a dedicated <code>#getting_started</code> channel.
+      </p>
+
+      <div className="rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-xs text-warning">
+        <strong>Be a good neighbor.</strong> Mesh airtime is shared. Use intervals of at least an
+        hour for most channels and let &ldquo;skip if active&rdquo; pause broadcasts when there is a
+        live conversation. Coordinate with other operators in your region so multiple helper bots
+        don&apos;t spam the same channel.
+      </div>
+
+      <Separator />
+
+      <h3 className="text-base font-semibold tracking-tight">Channel rules</h3>
+
+      {rules.length === 0 && (
+        <p className="text-[0.8125rem] text-muted-foreground">
+          No rules yet. Add one to start broadcasting tips.
+        </p>
+      )}
+
+      {rules.map((rule, index) => {
+        const matchedChannel = channels.find(
+          (c) => c.key.toUpperCase() === (rule.channel_key || '').toUpperCase()
+        );
+        const messagesText = rule.messages.join('\n');
+        return (
+          <div key={index} className="space-y-3 rounded-lg border border-border bg-card/40 p-3">
+            <div className="flex items-center justify-between gap-3">
+              <h4 className="text-sm font-semibold">
+                Rule {index + 1}
+                {matchedChannel ? (
+                  <span className="ml-2 font-normal text-muted-foreground">
+                    {matchedChannel.name}
+                  </span>
+                ) : null}
+              </h4>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => removeRule(index)}
+                className="border-destructive/50 text-destructive hover:bg-destructive/10"
+              >
+                Remove
+              </Button>
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor={`helper-bot-channel-${index}`}>Target channel</Label>
+              <select
+                id={`helper-bot-channel-${index}`}
+                className={cn(
+                  'flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm',
+                  'focus:outline-none focus:ring-1 focus:ring-ring'
+                )}
+                value={rule.channel_key}
+                onChange={(e) => updateRule(index, { channel_key: e.target.value })}
+              >
+                <option value="">Select a channel…</option>
+                {channels.map((c) => (
+                  <option key={c.key} value={c.key}>
+                    {c.name} ({c.key.slice(0, 8)}…)
+                  </option>
+                ))}
+              </select>
+              {!rule.channel_key && <p className="text-xs text-warning">A channel is required.</p>}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-2">
+                <Label htmlFor={`helper-bot-interval-${index}`}>Interval (seconds)</Label>
+                <Input
+                  id={`helper-bot-interval-${index}`}
+                  type="number"
+                  min="60"
+                  step="60"
+                  value={getNumberInputValue(rule.interval_seconds, 3600)}
+                  onChange={(e) =>
+                    updateRule(index, {
+                      interval_seconds: parseIntegerInputValue(e.target.value),
+                    })
+                  }
+                />
+                <p className="text-[0.8125rem] text-muted-foreground">
+                  Minimum 60s. Common values: 3600 (1h), 21600 (6h), 86400 (24h).
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor={`helper-bot-skip-${index}`}>Skip if active within (seconds)</Label>
+                <Input
+                  id={`helper-bot-skip-${index}`}
+                  type="number"
+                  min="0"
+                  step="60"
+                  value={getNumberInputValue(rule.skip_if_active_within_seconds, 0)}
+                  onChange={(e) =>
+                    updateRule(index, {
+                      skip_if_active_within_seconds: parseIntegerInputValue(e.target.value),
+                    })
+                  }
+                />
+                <p className="text-[0.8125rem] text-muted-foreground">
+                  Defer broadcasting when the channel had a message within this window.{' '}
+                  <code>0</code> disables.
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor={`helper-bot-rotation-${index}`}>Rotation</Label>
+              <select
+                id={`helper-bot-rotation-${index}`}
+                className={cn(
+                  'flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm',
+                  'focus:outline-none focus:ring-1 focus:ring-ring'
+                )}
+                value={rule.rotation}
+                onChange={(e) =>
+                  updateRule(index, {
+                    rotation: e.target.value === 'random' ? 'random' : 'sequential',
+                  })
+                }
+              >
+                <option value="sequential">Sequential (round-robin)</option>
+                <option value="random">Random</option>
+              </select>
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor={`helper-bot-messages-${index}`}>Messages (one per line)</Label>
+              <textarea
+                id={`helper-bot-messages-${index}`}
+                className={cn(
+                  'flex min-h-[120px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm',
+                  'focus:outline-none focus:ring-1 focus:ring-ring'
+                )}
+                value={messagesText}
+                onChange={(e) =>
+                  updateRule(index, {
+                    messages: e.target.value.split(/\r?\n/),
+                  })
+                }
+                placeholder={
+                  'Welcome! Try joining #getting_started for setup tips.\nLocal mesh website: https://...'
+                }
+              />
+              <p className="text-[0.8125rem] text-muted-foreground">
+                Empty lines are ignored. Keep messages short — mesh packets are size-limited.
+              </p>
+            </div>
+
+            <label className="flex items-center gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={rule.use_remote_pool}
+                onChange={(e) => updateRule(index, { use_remote_pool: e.target.checked })}
+                className="h-4 w-4 rounded border-border"
+              />
+              <div>
+                <span className="text-sm font-medium">Append remote pool to this rule</span>
+                <p className="text-[0.8125rem] text-muted-foreground">
+                  When enabled, the messages fetched from the shared URL below are appended to this
+                  rule&apos;s rotation.
+                </p>
+              </div>
+            </label>
+          </div>
+        );
+      })}
+
+      <Button type="button" variant="outline" size="sm" onClick={addRule}>
+        Add channel rule
+      </Button>
+
+      <Separator />
+
+      <h3 className="text-base font-semibold tracking-tight">Shared remote pool (optional)</h3>
+      <p className="text-[0.8125rem] text-muted-foreground">
+        Optional HTTPS URL returning a JSON array of strings (e.g. a curated GitHub gist your local
+        mesh community maintains). When set, any rule with &ldquo;Append remote pool&rdquo; enabled
+        adds those entries to its rotation. If unreachable or malformed, broadcasts fall back to the
+        rule&apos;s local messages.
+      </p>
+
+      <div className="space-y-2">
+        <Label htmlFor="helper-bot-remote-url">Remote pool URL</Label>
+        <Input
+          id="helper-bot-remote-url"
+          type="url"
+          placeholder="https://gist.githubusercontent.com/…/raw/…"
+          value={remotePoolUrl}
+          onChange={(e) => onChange({ ...config, remote_pool_url: e.target.value })}
+        />
+        {anyUsesRemote && !remotePoolUrl.trim() && (
+          <p className="text-xs text-warning">
+            One or more rules has &ldquo;Append remote pool&rdquo; enabled, but no URL is set.
+          </p>
+        )}
+      </div>
+
+      <div className="space-y-2">
+        <Label htmlFor="helper-bot-remote-refresh">Refresh interval (seconds)</Label>
+        <Input
+          id="helper-bot-remote-refresh"
+          type="number"
+          min="60"
+          step="60"
+          value={getNumberInputValue(remoteRefresh, 3600)}
+          onChange={(e) =>
+            onChange({
+              ...config,
+              remote_pool_refresh_seconds: parseIntegerInputValue(e.target.value),
+            })
+          }
+        />
+        <p className="text-[0.8125rem] text-muted-foreground">
+          How often to re-fetch the remote pool. Minimum 60s.
+        </p>
+      </div>
     </div>
   );
 }
@@ -3266,6 +3651,10 @@ export function SettingsFanoutSection({
 
         {detailType === 'map_upload' && (
           <MapUploadConfigEditor config={editConfig} onChange={setEditConfig} />
+        )}
+
+        {detailType === 'helper_bot' && (
+          <HelperBotConfigEditor config={editConfig} onChange={setEditConfig} />
         )}
 
         <Separator />
