@@ -386,6 +386,8 @@ All endpoints are prefixed with `/api` (e.g., `/api/health`).
 | PATCH | `/api/fanout/{id}` | Update fanout config (triggers module reload) |
 | DELETE | `/api/fanout/{id}` | Delete fanout config (stops module) |
 | POST | `/api/fanout/bots/disable-until-restart` | Stop bot fanout modules and keep bots disabled until the process restarts |
+| GET | `/api/key-directory/lookup` | Look up Key Directory entries by exact `name` or `key_prefix`; name lookups include rebrand siblings and a conflict count |
+| GET | `/api/key-directory/stats` | Aggregate counts for the local Key Directory (pairs, keys, names, observations, recent activity) |
 | GET | `/api/statistics` | Aggregated mesh network statistics |
 | GET | `/api/push/vapid-public-key` | VAPID public key for browser push subscription |
 | POST | `/api/push/subscribe` | Register/upsert a push subscription |

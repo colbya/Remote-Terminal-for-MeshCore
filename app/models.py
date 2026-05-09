@@ -929,3 +929,59 @@ class StatisticsResponse(BaseModel):
 class TelemetryHistoryEntry(BaseModel):
     timestamp: int
     data: dict
+
+
+class AdvertObservation(BaseModel):
+    """One row of the Key Directory: a (public_key, name) pair we have heard.
+
+    Each distinct (public_key, name) combination gets its own row. A node that
+    rebrands produces multiple rows (same key, different names). A name claimed
+    by multiple keys produces multiple rows (same name, different keys) — the
+    impersonation-conflict signal.
+    """
+
+    public_key: str = Field(description="64-char hex public key, lowercase")
+    name: str = Field(description="Name advertised with this key")
+    first_seen: int = Field(description="Unix timestamp of first observation of this pair")
+    last_seen: int = Field(description="Unix timestamp of most recent observation")
+    heard_count: int = Field(default=1, description="Total adverts observed for this pair")
+    last_path: str | None = Field(
+        default=None, description="Hex-encoded routing path of last advert"
+    )
+    last_path_len: int | None = Field(default=None, description="Hop count of last advert")
+    last_role: int | None = Field(
+        default=None,
+        description="Device role from last advert (0=?, 1=Client, 2=Repeater, 3=Room, 4=Sensor)",
+    )
+    last_lat: float | None = Field(default=None, description="Latitude from last advert (if any)")
+    last_lon: float | None = Field(default=None, description="Longitude from last advert (if any)")
+
+
+class KeyDirectoryLookupResponse(BaseModel):
+    """Response for GET /api/key-directory/lookup."""
+
+    query: str = Field(description="The name (or prefix) the caller asked about")
+    results: list[AdvertObservation] = Field(
+        default_factory=list, description="All matching (key, name) pairs"
+    )
+    sibling_names: list[AdvertObservation] = Field(
+        default_factory=list,
+        description=(
+            "Other (key, name) rows that share a public_key with one of the results — "
+            "the rebrand history of any matched key"
+        ),
+    )
+    distinct_keys: int = Field(
+        description="How many distinct keys claim the query name (>1 indicates conflict)"
+    )
+
+
+class KeyDirectoryStatsResponse(BaseModel):
+    """Response for GET /api/key-directory/stats."""
+
+    total_pairs: int = Field(description="Total (public_key, name) rows recorded")
+    distinct_keys: int = Field(description="Distinct public keys observed")
+    distinct_names: int = Field(description="Distinct names observed (case-insensitive)")
+    total_observations: int = Field(description="Sum of heard_count across all rows")
+    pairs_last_1h: int = Field(description="Pairs with last_seen within the last hour")
+    pairs_last_24h: int = Field(description="Pairs with last_seen within the last 24 hours")
