@@ -64,6 +64,7 @@ class MessageRepository:
         outgoing: bool = False,
         sender_name: str | None = None,
         sender_key: str | None = None,
+        identity_id: int | None = None,
     ) -> int | None:
         """Create a message, returning the ID or None if duplicate.
 
@@ -94,8 +95,8 @@ class MessageRepository:
                 """
                 INSERT OR IGNORE INTO messages (type, conversation_key, text, sender_timestamp,
                                                 received_at, paths, txt_type, signature, outgoing,
-                                                sender_name, sender_key)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                                sender_name, sender_key, identity_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     msg_type,
@@ -109,6 +110,7 @@ class MessageRepository:
                     outgoing,
                     sender_name,
                     normalized_sender_key,
+                    identity_id,
                 ),
             ) as cursor:
                 rowcount = cursor.rowcount
@@ -357,10 +359,13 @@ class MessageRepository:
     def _row_to_message(row: Any) -> Message:
         """Convert a database row to a Message model."""
         packet_id = None
+        identity_id = None
         if hasattr(row, "keys"):
             row_keys = row.keys()
             if "packet_id" in row_keys:
                 packet_id = row["packet_id"]
+            if "identity_id" in row_keys:
+                identity_id = row["identity_id"]
 
         return Message(
             id=row["id"],
@@ -377,6 +382,7 @@ class MessageRepository:
             acked=row["acked"],
             sender_name=row["sender_name"],
             packet_id=packet_id,
+            identity_id=identity_id,
         )
 
     @staticmethod

@@ -21,14 +21,18 @@ from app.keystore import (
 
 @pytest.fixture(autouse=True)
 def reset_keystore():
-    """Reset keystore state before each test."""
+    """Reset keystore state before each test.
+
+    Post-multi-identity rewrite: the registry holds slots indexed by id and
+    first-byte. Tests use the synthetic ``set_private_key`` shim which
+    installs a single slot at id=0 — clearing the slot dicts is enough to
+    isolate tests from each other.
+    """
     import app.keystore as ks
 
-    ks._private_key = None
-    ks._public_key = None
+    ks.clear_keys()
     yield
-    ks._private_key = None
-    ks._public_key = None
+    ks.clear_keys()
 
 
 def _make_valid_private_key() -> bytes:
@@ -106,8 +110,15 @@ class TestExportAndStorePrivateKey:
     """Test the export_and_store_private_key flow with various radio responses."""
 
     @pytest.mark.asyncio
-    async def test_success_stores_key(self):
-        """Successful export stores the key in the keystore."""
+    async def test_success_stores_key(self, test_db, monkeypatch, tmp_path):
+        """Successful export persists an identity row and loads the keystore.
+
+        Uses ``MESHCORE_IDENTITY_PLAINTEXT_KEYS=1`` so the test doesn't try to
+        write a master key file (the path that would normally be auto-created
+        in the runtime data dir).
+        """
+        monkeypatch.setenv("MESHCORE_IDENTITY_PLAINTEXT_KEYS", "1")
+
         mock_mc = MagicMock()
         mock_result = MagicMock()
         mock_result.type = EventType.PRIVATE_KEY

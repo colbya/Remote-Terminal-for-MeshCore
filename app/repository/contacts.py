@@ -292,6 +292,24 @@ class ContactRepository:
         return [ContactRepository._row_to_contact(row) for row in rows]
 
     @staticmethod
+    async def list_for_decrypt_scan() -> list[Contact]:
+        """Return every non-repeater contact with a full-length pubkey.
+
+        Used by historical-DM scans (e.g. after importing a new identity) so
+        every potential sender is tried against the new key. Repeaters are
+        excluded because DMs are addressed to clients, not relays.
+        """
+        async with db.readonly() as conn:
+            async with conn.execute(
+                """
+                SELECT * FROM contacts
+                WHERE length(public_key) = 64 AND type != 2
+                """,
+            ) as cursor:
+                rows = await cursor.fetchall()
+        return [ContactRepository._row_to_contact(row) for row in rows]
+
+    @staticmethod
     async def get_recently_contacted_non_repeaters(limit: int = 200) -> list[Contact]:
         """Get recently interacted-with non-repeater contacts."""
         async with db.readonly() as conn:

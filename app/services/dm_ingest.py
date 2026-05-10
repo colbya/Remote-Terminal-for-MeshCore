@@ -154,6 +154,7 @@ async def _store_direct_message(
     update_last_contacted_key: str | None,
     best_effort_content_dedup: bool,
     linked_packet_dedup: bool,
+    identity_id: int | None = None,
     message_repository=MessageRepository,
     contact_repository=ContactRepository,
     raw_packet_repository=RawPacketRepository,
@@ -212,6 +213,7 @@ async def _store_direct_message(
             outgoing=outgoing,
             sender_key=sender_key,
             sender_name=sender_name,
+            identity_id=identity_id,
         )
         if msg_id is None:
             await handle_duplicate_message(
@@ -247,6 +249,7 @@ async def _store_direct_message(
             outgoing=outgoing,
             sender_name=sender_name,
             packet_id=packet_id,
+            identity_id=identity_id,
         )
         broadcast_message(message=message, broadcast_fn=broadcast_fn, realtime=realtime)
 
@@ -279,6 +282,7 @@ async def ingest_decrypted_direct_message(
     outgoing: bool = False,
     realtime: bool = True,
     broadcast_fn: BroadcastFn,
+    identity_id: int | None = None,
     contact_repository=ContactRepository,
 ) -> Message | None:
     conversation_key = their_public_key.lower()
@@ -338,6 +342,7 @@ async def ingest_decrypted_direct_message(
         update_last_contacted_key=conversation_key,
         best_effort_content_dedup=outgoing,
         linked_packet_dedup=True,
+        identity_id=identity_id,
     )
     if message is None:
         return None

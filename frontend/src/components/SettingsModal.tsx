@@ -19,6 +19,7 @@ import {
 } from './settings/settingsConstants';
 
 import { SettingsRadioSection } from './settings/SettingsRadioSection';
+import { SettingsIdentitiesSection } from './settings/SettingsIdentitiesSection';
 import { SettingsLocalSection } from './settings/SettingsLocalSection';
 import { SettingsFanoutSection } from './settings/SettingsFanoutSection';
 import { SettingsDatabaseSection } from './settings/SettingsDatabaseSection';
@@ -105,6 +106,7 @@ export function SettingsModal(props: SettingsModalProps) {
   const externalDesktopSidebarMode = externalSidebarNav && !isMobileLayout;
   const [expandedSections, setExpandedSections] = useState<Record<SettingsSection, boolean>>({
     radio: false,
+    identities: false,
     local: false,
     fanout: false,
     database: false,
@@ -222,6 +224,15 @@ export function SettingsModal(props: SettingsModalProps) {
                 </div>
               </div>
             ))}
+        </section>
+      )}
+
+      {shouldRenderSection('identities') && (
+        <section className={sectionWrapperClass}>
+          {renderSectionHeader('identities')}
+          {isSectionVisible('identities') && (
+            <SettingsIdentitiesSection className={sectionContentClass} />
+          )}
         </section>
       )}
 

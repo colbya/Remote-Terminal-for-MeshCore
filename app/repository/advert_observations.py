@@ -176,9 +176,7 @@ class AdvertObservationRepository:
         cleaned = (q or "").strip().lower()
         if cleaned:
             escaped = AdvertObservationRepository._escape_like(cleaned)
-            where.append(
-                "(LOWER(name) LIKE ? ESCAPE '\\' OR public_key LIKE ? ESCAPE '\\')"
-            )
+            where.append("(LOWER(name) LIKE ? ESCAPE '\\' OR public_key LIKE ? ESCAPE '\\')")
             params.append(f"%{escaped}%")
             params.append(f"{escaped}%")
         if role is not None:

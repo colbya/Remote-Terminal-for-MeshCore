@@ -10,6 +10,9 @@ import type {
   ContactAdvertPathSummary,
   FanoutConfig,
   HealthStatus,
+  Identity,
+  IdentityCreate,
+  IdentityUpdate,
   KeyDirectoryListResponse,
   KeyDirectoryLookupResponse,
   KeyDirectoryStats,
@@ -511,4 +514,28 @@ export const api = {
       signal,
     });
   },
+
+  // Identities
+  listIdentities: (signal?: AbortSignal) => fetchJson<Identity[]>('/identities', { signal }),
+  createIdentity: (payload: IdentityCreate) =>
+    fetchJson<Identity>('/identities', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateIdentity: (id: number, payload: IdentityUpdate) =>
+    fetchJson<Identity>(`/identities/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteIdentity: (id: number, force = false) =>
+    fetchJson<{ status: string }>(`/identities/${id}${force ? '?force=true' : ''}`, {
+      method: 'DELETE',
+    }),
+  activateIdentity: (id: number) =>
+    fetchJson<Identity>(`/identities/${id}/activate`, { method: 'POST' }),
+  setAdvertsGloballyDisabled: (disabled: boolean) =>
+    fetchJson<{ global_disabled: boolean }>('/identities/adverts/global-disable', {
+      method: 'POST',
+      body: JSON.stringify({ disabled }),
+    }),
 };

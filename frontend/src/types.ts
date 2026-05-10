@@ -303,6 +303,35 @@ export interface Message {
   sender_name: string | null;
   channel_name?: string | null;
   packet_id?: number | null;
+  /** Local identity that received (incoming DM) or sent (outgoing) this message; NULL for channels. */
+  identity_id?: number | null;
+}
+
+export interface Identity {
+  id: number;
+  name: string;
+  public_key: string;
+  is_bot: boolean;
+  advertise_enabled: boolean;
+  is_active: boolean;
+  notes: string | null;
+  activation_count: number;
+  created_at: number;
+  last_active_at: number | null;
+}
+
+export interface IdentityCreate {
+  name: string;
+  private_key_hex: string;
+  is_bot?: boolean;
+  notes?: string | null;
+}
+
+export interface IdentityUpdate {
+  name?: string;
+  is_bot?: boolean;
+  advertise_enabled?: boolean;
+  notes?: string | null;
 }
 
 export interface MessagesAroundResponse {

@@ -32,6 +32,7 @@ async def test_db():
         advert_observations,
         channels,
         contacts,
+        identities,
         messages,
         raw_packets,
         repeater_telemetry,
@@ -51,6 +52,7 @@ async def test_db():
         fanout_repo,
         repeater_telemetry,
         advert_observations,
+        identities,
     ]
     originals = [(mod, mod.db) for mod in submodules]
 

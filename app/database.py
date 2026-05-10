@@ -59,12 +59,29 @@ CREATE TABLE IF NOT EXISTS messages (
     outgoing INTEGER DEFAULT 0,
     acked INTEGER DEFAULT 0,
     sender_name TEXT,
-    sender_key TEXT
+    sender_key TEXT,
+    identity_id INTEGER
     -- Deduplication: channel echoes/repeats use a content/time unique index so
     -- duplicate observations reconcile onto a single stored row. Legacy
     -- databases may also gain an incoming-DM content index via migration 44.
     -- Enforced via idx_messages_dedup_null_safe (unique index) rather than a table constraint
     -- to avoid the storage overhead of SQLite's autoindex duplicating every message text.
+);
+
+CREATE TABLE IF NOT EXISTS identities (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    name               TEXT    NOT NULL,
+    public_key         TEXT    NOT NULL UNIQUE,
+    private_key_enc    BLOB    NOT NULL,
+    private_key_kdf    TEXT    NOT NULL DEFAULT 'secretbox-v1',
+    is_bot             INTEGER NOT NULL DEFAULT 0,
+    advertise_enabled  INTEGER NOT NULL DEFAULT 0,
+    is_active          INTEGER NOT NULL DEFAULT 0,
+    notes              TEXT,
+    activation_count   INTEGER NOT NULL DEFAULT 0,
+    created_at         INTEGER NOT NULL,
+    last_active_at     INTEGER,
+    deleted_at         INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS raw_packets (
@@ -198,6 +215,12 @@ CREATE INDEX IF NOT EXISTS idx_advert_obs_name_last_seen
     ON advert_observations(name, last_seen DESC);
 CREATE INDEX IF NOT EXISTS idx_advert_obs_key_last_seen
     ON advert_observations(public_key, last_seen DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_identities_one_active
+    ON identities(is_active) WHERE is_active = 1 AND deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_identities_pubkey_first_byte
+    ON identities(SUBSTR(public_key, 1, 2)) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_messages_identity_id_received
+    ON messages(identity_id, received_at DESC);
 """
 
 

@@ -598,6 +598,57 @@ def try_decrypt_dm(
     return decrypt_direct_message(packet_info.payload, shared_secret)
 
 
+def try_decrypt_dm_multi(
+    raw_packet: bytes,
+    our_keys: list[tuple[bytes, bytes, int]],
+    their_public_key: bytes,
+) -> tuple[DecryptedDirectMessage, int] | None:
+    """Try to decrypt a DM against multiple local identities.
+
+    ``our_keys`` is a list of ``(private_key, public_key, identity_id)``
+    tuples — typically pre-narrowed by the caller using ``dest_hash`` /
+    ``src_hash`` first-byte matching. Returns ``(decrypted, identity_id)`` for
+    the first key that produces a MAC-valid plaintext, or ``None``.
+
+    Parses the packet once at the top so the cost of N-key probing is N
+    ECDH+AES per packet (microseconds for N≤16) plus one parse — cheap
+    compared to network IO.
+    """
+    if not our_keys:
+        return None
+
+    packet_info = parse_packet(raw_packet)
+    if packet_info is None:
+        return None
+    if packet_info.payload_type != PayloadType.TEXT_MESSAGE:
+        return None
+    if len(packet_info.payload) < 4:
+        return None
+
+    dest_hash = packet_info.payload[0]
+    src_hash = packet_info.payload[1]
+    their_first_byte = their_public_key[0]
+
+    for private_key, public_key, identity_id in our_keys:
+        our_first_byte = public_key[0]
+        is_inbound = src_hash == their_first_byte and dest_hash == our_first_byte
+        is_outbound = src_hash == our_first_byte and dest_hash == their_first_byte
+        if not is_inbound and not is_outbound:
+            continue
+
+        try:
+            shared_secret = derive_shared_secret(private_key, their_public_key)
+        except Exception as exc:
+            logger.debug("Failed to derive shared secret for identity %d: %s", identity_id, exc)
+            continue
+
+        result = decrypt_direct_message(packet_info.payload, shared_secret)
+        if result is not None:
+            return result, identity_id
+
+    return None
+
+
 def decrypt_path_payload(payload: bytes, shared_secret: bytes) -> DecryptedPathPayload | None:
     """Decrypt a PATH payload using the ECDH shared secret."""
     if len(payload) < 4:

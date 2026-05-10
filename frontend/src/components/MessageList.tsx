@@ -23,6 +23,7 @@ import { PathModal } from './PathModal';
 import { RawPacketInspectorDialog } from './RawPacketDetailModal';
 import { toast } from './ui/sonner';
 import { handleKeyboardActivate } from '../utils/a11y';
+import { useIdentities } from '../contexts/IdentitiesContext';
 import { cn } from '@/lib/utils';
 
 interface MessageListProps {
@@ -286,6 +287,7 @@ export function MessageList({
   onJumpToBottom,
   preSorted = false,
 }: MessageListProps) {
+  const { active: activeIdentity, nameForId: identityNameForId } = useIdentities();
   const listRef = useRef<HTMLDivElement>(null);
   const prevMessagesLengthRef = useRef<number>(0);
   const isInitialLoadRef = useRef<boolean>(true);
@@ -1009,6 +1011,11 @@ export function MessageList({
                           }
                         />
                       )}
+                      <IdentityChip
+                        message={msg}
+                        activeIdentityId={activeIdentity?.id ?? null}
+                        nameForId={identityNameForId}
+                      />
                     </div>
                   )}
                   <div className="break-words whitespace-pre-wrap">
@@ -1207,5 +1214,41 @@ export function MessageList({
         />
       )}
     </div>
+  );
+}
+
+/**
+ * Show "Received as <name>" badge when a DM was decrypted under an identity
+ * other than the currently-active one. Only renders for incoming DMs — channel
+ * messages aren't identity-addressed and outgoing messages always use the
+ * active identity.
+ */
+function IdentityChip({
+  message,
+  activeIdentityId,
+  nameForId,
+}: {
+  message: Message;
+  activeIdentityId: number | null;
+  nameForId: (id: number | null | undefined) => string | null;
+}) {
+  if (
+    message.outgoing ||
+    message.type !== 'PRIV' ||
+    message.identity_id == null ||
+    activeIdentityId == null ||
+    message.identity_id === activeIdentityId
+  ) {
+    return null;
+  }
+  const name = nameForId(message.identity_id);
+  if (!name) return null;
+  return (
+    <span
+      className="ml-2 rounded-full bg-muted px-1.5 py-0.5 text-[0.625rem] font-normal text-muted-foreground"
+      title={`Decrypted under identity "${name}" (not the active identity)`}
+    >
+      Received as {name}
+    </span>
   );
 }

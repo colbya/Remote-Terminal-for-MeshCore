@@ -427,6 +427,45 @@ class Message(BaseModel):
         default=None,
         description="Representative raw packet row ID when archival raw bytes exist",
     )
+    identity_id: int | None = Field(
+        default=None,
+        description="Local identity that received (incoming DM) or sent (outgoing) this message; NULL for channels",
+    )
+
+
+class Identity(BaseModel):
+    """A locally-stored Ed25519 identity the base station can decrypt as.
+
+    The private key is never serialized — clients see only the public key. The
+    radio's currently-loaded firmware identity is the row with ``is_active=1``.
+    Soft-deleted rows (``deleted_at`` non-null) are filtered out at the repo
+    layer and never reach this model.
+    """
+
+    id: int
+    name: str
+    public_key: str
+    is_bot: bool = False
+    advertise_enabled: bool = False
+    is_active: bool = False
+    notes: str | None = None
+    activation_count: int = 0
+    created_at: int
+    last_active_at: int | None = None
+
+
+class IdentityCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    private_key_hex: str = Field(min_length=128, max_length=128)
+    is_bot: bool = False
+    notes: str | None = None
+
+
+class IdentityUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    is_bot: bool | None = None
+    advertise_enabled: bool | None = None
+    notes: str | None = None
 
 
 class MessagesAroundResponse(BaseModel):

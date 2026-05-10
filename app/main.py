@@ -65,6 +65,7 @@ from app.routers import (
     debug,
     fanout,
     health,
+    identities,
     key_directory,
     messages,
     packets,
@@ -216,6 +217,7 @@ app.include_router(settings.router, prefix="/api")
 app.include_router(statistics.router, prefix="/api")
 app.include_router(push.router, prefix="/api")
 app.include_router(key_directory.router, prefix="/api")
+app.include_router(identities.router, prefix="/api")
 app.include_router(ws.router, prefix="/api")
 
 # Serve frontend static files in production

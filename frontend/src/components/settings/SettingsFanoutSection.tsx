@@ -2036,8 +2036,7 @@ function KeyDirectoryResponderConfigEditor({
   const prefixes = Array.isArray(config.prefixes)
     ? (config.prefixes as string[]).join(', ')
     : '?, !';
-  const cooldown =
-    typeof config.cooldown_seconds === 'number' ? config.cooldown_seconds : 30;
+  const cooldown = typeof config.cooldown_seconds === 'number' ? config.cooldown_seconds : 30;
 
   const handlePrefixesChange = (text: string) => {
     const parts = text
@@ -2050,12 +2049,12 @@ function KeyDirectoryResponderConfigEditor({
   return (
     <div className="space-y-3">
       <p className="text-[0.8125rem] text-muted-foreground">
-        Answers Key Directory queries from radio users. Commands are{' '}
-        <code>?key &lt;hex&gt;</code>, <code>?name &lt;name&gt;</code>,{' '}
-        <code>?history &lt;hex&gt;</code>, <code>?conflicts &lt;name&gt;</code>,{' '}
-        <code>?stats</code>, <code>?help</code>. Replies in the same context (DM → DM, channel →
-        channel). Use the scope below to restrict the responder to specific channels and reduce RF
-        noise. Requires the Key Directory Collector to be running to populate the directory.
+        Answers Key Directory queries from radio users. Commands are <code>?key &lt;hex&gt;</code>,{' '}
+        <code>?name &lt;name&gt;</code>, <code>?history &lt;hex&gt;</code>,{' '}
+        <code>?conflicts &lt;name&gt;</code>, <code>?stats</code>, <code>?help</code>. Replies in
+        the same context (DM → DM, channel → channel). Use the scope below to restrict the responder
+        to specific channels and reduce RF noise. Requires the Key Directory Collector to be running
+        to populate the directory.
       </p>
 
       <div className="space-y-2">

@@ -47,6 +47,24 @@ PATH_TEST_CONTACT_PUB = bytes.fromhex(
 PATH_TEST_OUR_PUB = derive_public_key(PATH_TEST_OUR_PRIV)
 
 
+def _path_test_slot():
+    """Synthetic identity slot used to inject the test private key into the
+    multi-identity registry path. Returned by patches on
+    ``get_slots_for_first_byte`` so ``_process_path_packet`` finds the key."""
+    from app.keystore import IdentitySlot
+
+    return IdentitySlot(
+        identity_id=42,
+        name="__path_test__",
+        public_key=PATH_TEST_OUR_PUB,
+        private_key=PATH_TEST_OUR_PRIV,
+        is_active=True,
+        is_bot=False,
+        advertise_enabled=False,
+        last_active_at=None,
+    )
+
+
 def _build_path_packet(
     *,
     packed_path_len: int,
@@ -598,6 +616,11 @@ class TestPathPacketPipeline:
             patch("app.packet_processor.has_private_key", return_value=True),
             patch("app.packet_processor.get_private_key", return_value=PATH_TEST_OUR_PRIV),
             patch("app.packet_processor.get_public_key", return_value=PATH_TEST_OUR_PUB),
+            patch(
+                "app.packet_processor.get_slots_for_first_byte",
+                side_effect=lambda b: ([_path_test_slot()] if b == PATH_TEST_OUR_PUB[0] else []),
+            ),
+            patch("app.packet_processor.get_active_slot", return_value=_path_test_slot()),
         ):
             result = await process_raw_packet(raw_packet, timestamp=timestamp)
 
@@ -656,6 +679,13 @@ class TestPathPacketPipeline:
                 patch("app.packet_processor.has_private_key", return_value=True),
                 patch("app.packet_processor.get_private_key", return_value=PATH_TEST_OUR_PRIV),
                 patch("app.packet_processor.get_public_key", return_value=PATH_TEST_OUR_PUB),
+                patch(
+                    "app.packet_processor.get_slots_for_first_byte",
+                    side_effect=lambda b: (
+                        [_path_test_slot()] if b == PATH_TEST_OUR_PUB[0] else []
+                    ),
+                ),
+                patch("app.packet_processor.get_active_slot", return_value=_path_test_slot()),
             ):
                 await process_raw_packet(raw_packet, timestamp=1700000300)
         finally:
@@ -1525,8 +1555,16 @@ class TestProcessDirectMessageDispatch:
         )
 
     def _keystore_patches(self, has_key=True):
-        """Return a context manager stack that patches keystore functions."""
+        """Return a context manager stack that patches keystore functions.
+
+        Multi-identity update: also patches ``get_slots_for_first_byte`` and
+        ``get_active_slot`` so the new registry-based DM flow finds our
+        synthetic slot. The slot reports public_key starting with 0xFA to
+        match these tests' contact-byte conventions.
+        """
         from contextlib import ExitStack
+
+        from app.keystore import IdentitySlot
 
         stack = ExitStack()
         stack.enter_context(patch("app.packet_processor.has_private_key", return_value=has_key))
@@ -1541,6 +1579,33 @@ class TestProcessDirectMessageDispatch:
                 "app.packet_processor.get_public_key",
                 return_value=self.OUR_PUB if has_key else None,
             )
+        )
+
+        synthetic_slot = (
+            IdentitySlot(
+                identity_id=99,
+                name="__test__",
+                public_key=self.OUR_PUB,
+                private_key=self.OUR_PRIV,
+                is_active=True,
+                is_bot=False,
+                advertise_enabled=False,
+                last_active_at=None,
+            )
+            if has_key
+            else None
+        )
+
+        def _slots_for_byte(b):
+            return (
+                [synthetic_slot] if (synthetic_slot and synthetic_slot.public_key[0] == b) else []
+            )
+
+        stack.enter_context(
+            patch("app.packet_processor.get_slots_for_first_byte", side_effect=_slots_for_byte)
+        )
+        stack.enter_context(
+            patch("app.packet_processor.get_active_slot", return_value=synthetic_slot)
         )
         return stack
 
@@ -1613,7 +1678,8 @@ class TestProcessDirectMessageDispatch:
 
         with self._keystore_patches(has_key=True):
             with patch(
-                "app.packet_processor.try_decrypt_dm", return_value=mock_decrypted
+                "app.packet_processor.try_decrypt_dm_multi",
+                return_value=(mock_decrypted, 99),
             ) as mock_try:
                 with patch("app.packet_processor.broadcast_event", mock_broadcast):
                     result = await _process_direct_message(
@@ -1622,12 +1688,11 @@ class TestProcessDirectMessageDispatch:
 
         assert result is not None
         assert result["decrypted"] is True
-        # Verify try_decrypt_dm was called with our_public_key (incoming => filter enabled)
-        call_kwargs = mock_try.call_args
-        assert (
-            call_kwargs[1].get("our_public_key") == self.OUR_PUB
-            or call_kwargs[0][3] == self.OUR_PUB
-        )
+        # try_decrypt_dm_multi receives a list of (priv, pub, identity_id) tuples;
+        # the synthetic slot's pubkey starts with OUR_PUB[0] so it's the candidate.
+        call_args = mock_try.call_args
+        passed_keys = call_args[0][1]
+        assert any(pub == self.OUR_PUB for _, pub, _ in passed_keys)
 
     @pytest.mark.asyncio
     async def test_outgoing_direction_src_is_us(self, test_db, captured_broadcasts):
@@ -1649,7 +1714,8 @@ class TestProcessDirectMessageDispatch:
 
         with self._keystore_patches(has_key=True):
             with patch(
-                "app.packet_processor.try_decrypt_dm", return_value=mock_decrypted
+                "app.packet_processor.try_decrypt_dm_multi",
+                return_value=(mock_decrypted, 99),
             ) as mock_try:
                 with patch("app.packet_processor.broadcast_event", mock_broadcast):
                     result = await _process_direct_message(
@@ -1658,9 +1724,10 @@ class TestProcessDirectMessageDispatch:
 
         assert result is not None
         assert result["decrypted"] is True
-        # Outgoing: our_public_key should be None (skip dest_hash filter)
-        call_kwargs = mock_try.call_args
-        assert call_kwargs[1].get("our_public_key") is None or call_kwargs[0][3] is None
+        # Outgoing path: identity slot list is non-empty and includes our slot.
+        call_args = mock_try.call_args
+        passed_keys = call_args[0][1]
+        assert any(pub == self.OUR_PUB for _, pub, _ in passed_keys)
 
     @pytest.mark.asyncio
     async def test_ambiguous_both_hashes_match_defaults_incoming(
@@ -1686,7 +1753,8 @@ class TestProcessDirectMessageDispatch:
 
         with self._keystore_patches(has_key=True):
             with patch(
-                "app.packet_processor.try_decrypt_dm", return_value=mock_decrypted
+                "app.packet_processor.try_decrypt_dm_multi",
+                return_value=(mock_decrypted, 99),
             ) as mock_try:
                 with patch("app.packet_processor.broadcast_event", mock_broadcast):
                     result = await _process_direct_message(
@@ -1694,12 +1762,10 @@ class TestProcessDirectMessageDispatch:
                     )
 
         assert result is not None
-        # For incoming, try_decrypt_dm should be called with our_public_key set
-        call_kwargs = mock_try.call_args
-        assert (
-            call_kwargs[1].get("our_public_key") == self.OUR_PUB
-            or call_kwargs[0][3] == self.OUR_PUB
-        )
+        # try_decrypt_dm_multi was called with our slot in the candidate list.
+        call_args = mock_try.call_args
+        passed_keys = call_args[0][1]
+        assert any(pub == self.OUR_PUB for _, pub, _ in passed_keys)
 
     @pytest.mark.asyncio
     async def test_returns_none_when_no_candidate_contacts(self, test_db):
@@ -1716,7 +1782,7 @@ class TestProcessDirectMessageDispatch:
 
     @pytest.mark.asyncio
     async def test_returns_none_when_decrypt_fails_all_candidates(self, test_db):
-        """When try_decrypt_dm returns None for all candidates, returns None."""
+        """When try_decrypt_dm_multi returns None for all candidates, returns None."""
         from app.packet_processor import _process_direct_message
 
         packet_info = self._make_packet_info(0xFA, 0xA1)
@@ -1726,7 +1792,7 @@ class TestProcessDirectMessageDispatch:
         )
 
         with self._keystore_patches(has_key=True):
-            with patch("app.packet_processor.try_decrypt_dm", return_value=None):
+            with patch("app.packet_processor.try_decrypt_dm_multi", return_value=None):
                 result = await _process_direct_message(
                     b"\x09\x00" + b"\x00" * 30, 1, 1000, packet_info
                 )
@@ -1753,7 +1819,10 @@ class TestProcessDirectMessageDispatch:
         broadcasts, mock_broadcast = captured_broadcasts
 
         with self._keystore_patches(has_key=True):
-            with patch("app.packet_processor.try_decrypt_dm", return_value=mock_decrypted):
+            with patch(
+                "app.packet_processor.try_decrypt_dm_multi",
+                return_value=(mock_decrypted, 99),
+            ):
                 with patch("app.packet_processor.broadcast_event", mock_broadcast):
                     result = await _process_direct_message(
                         b"\x09\x00" + b"\x00" * 30, packet_id, 1000, packet_info
@@ -1762,6 +1831,7 @@ class TestProcessDirectMessageDispatch:
         assert result is not None
         assert result["decrypted"] is True
         assert result["message_id"] is not None
+        assert result["identity_id"] == 99
 
         # Verify message was stored in DB
         messages = await MessageRepository.get_all(

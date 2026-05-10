@@ -603,6 +603,9 @@ async def send_direct_message_to_contact(
         if result.type == EventType.ERROR:
             raise HTTPException(status_code=422, detail=f"Failed to send message: {result.payload}")
 
+        from app.keystore import get_active_slot
+
+        active = get_active_slot()
         message = await create_outgoing_direct_message(
             conversation_key=contact.public_key.lower(),
             text=text,
@@ -610,6 +613,7 @@ async def send_direct_message_to_contact(
             received_at=sent_at,
             broadcast_fn=broadcast_fn,
             message_repository=message_repository,
+            identity_id=active.identity_id if active else None,
         )
         if message is None:
             raise HTTPException(
@@ -777,6 +781,9 @@ async def send_channel_message_to_channel(
                 requested_timestamp=sent_at,
             )
             timestamp_bytes = sender_timestamp.to_bytes(4, "little")
+            from app.keystore import get_active_slot
+
+            active_slot = get_active_slot()
             outgoing_message = await create_outgoing_channel_message(
                 conversation_key=channel_key_upper,
                 text=text_with_sender,
@@ -788,6 +795,7 @@ async def send_channel_message_to_channel(
                 broadcast_fn=broadcast_fn,
                 broadcast=False,
                 message_repository=message_repository,
+                identity_id=active_slot.identity_id if active_slot else None,
             )
             if outgoing_message is None:
                 raise HTTPException(
@@ -914,6 +922,9 @@ async def resend_channel_message_record(
                     requested_timestamp=sent_at,
                 )
                 timestamp_bytes = sender_timestamp.to_bytes(4, "little")
+                from app.keystore import get_active_slot
+
+                resend_active_slot = get_active_slot()
                 new_message = await create_outgoing_channel_message(
                     conversation_key=message.conversation_key,
                     text=message.text,
@@ -925,6 +936,7 @@ async def resend_channel_message_record(
                     broadcast_fn=broadcast_fn,
                     broadcast=False,
                     message_repository=message_repository,
+                    identity_id=resend_active_slot.identity_id if resend_active_slot else None,
                 )
                 if new_message is None:
                     raise HTTPException(

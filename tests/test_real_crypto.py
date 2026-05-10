@@ -406,14 +406,16 @@ class TestLiveDMDecryptionPipeline:
 
     @pytest.fixture(autouse=True)
     def _reset_keystore(self):
-        """Reset the global keystore state between tests."""
+        """Reset the global keystore state between tests.
+
+        Post-multi-identity rewrite: clear the registry slots dict (the
+        synthetic ``set_private_key`` shim installs id=0).
+        """
         import app.keystore as ks
 
-        orig_priv, orig_pub = ks._private_key, ks._public_key
-        ks._private_key = None
-        ks._public_key = None
+        ks.clear_keys()
         yield
-        ks._private_key, ks._public_key = orig_priv, orig_pub
+        ks.clear_keys()
 
     @pytest.mark.asyncio
     async def test_process_dm_packet_end_to_end(self, test_db, captured_broadcasts):

@@ -69,6 +69,7 @@ def build_message_model(
     sender_name: str | None = None,
     channel_name: str | None = None,
     packet_id: int | None = None,
+    identity_id: int | None = None,
 ) -> Message:
     """Build a Message model with the canonical backend payload shape."""
     return Message(
@@ -87,6 +88,7 @@ def build_message_model(
         sender_name=sender_name,
         channel_name=channel_name,
         packet_id=packet_id,
+        identity_id=identity_id,
     )
 
 
@@ -115,6 +117,7 @@ async def build_stored_outgoing_channel_message(
     sender_key: str | None,
     channel_name: str | None,
     message_repository=MessageRepository,
+    identity_id: int | None = None,
 ) -> Message:
     """Build the current payload for a stored outgoing channel message."""
     acked_count, paths = await message_repository.get_ack_and_paths(message_id)
@@ -131,6 +134,7 @@ async def build_stored_outgoing_channel_message(
         sender_name=sender_name,
         sender_key=sender_key,
         channel_name=channel_name,
+        identity_id=identity_id,
     )
 
 
@@ -272,6 +276,7 @@ async def create_message_from_decrypted(
     channel_name: str | None = None,
     realtime: bool = True,
     broadcast_fn: BroadcastFn,
+    identity_id: int | None = None,
 ) -> int | None:
     """Store and broadcast a decrypted channel message."""
     received = received_at or int(time.time())
@@ -296,6 +301,7 @@ async def create_message_from_decrypted(
         snr=snr,
         sender_name=sender,
         sender_key=resolved_sender_key,
+        identity_id=identity_id,
     )
 
     if msg_id is None:
@@ -337,6 +343,7 @@ async def create_message_from_decrypted(
             sender_key=resolved_sender_key,
             channel_name=channel_name,
             packet_id=packet_id,
+            identity_id=identity_id,
         ),
         broadcast_fn=broadcast_fn,
         realtime=realtime,
@@ -359,6 +366,7 @@ async def create_dm_message_from_decrypted(
     outgoing: bool = False,
     realtime: bool = True,
     broadcast_fn: BroadcastFn,
+    identity_id: int | None = None,
 ) -> int | None:
     """Store and broadcast a decrypted direct message."""
     from app.services.dm_ingest import ingest_decrypted_direct_message
@@ -375,6 +383,7 @@ async def create_dm_message_from_decrypted(
         outgoing=outgoing,
         realtime=realtime,
         broadcast_fn=broadcast_fn,
+        identity_id=identity_id,
     )
     return message.id if message is not None else None
 
@@ -392,6 +401,7 @@ async def create_fallback_channel_message(
     channel_name: str | None,
     broadcast_fn: BroadcastFn,
     message_repository=MessageRepository,
+    identity_id: int | None = None,
 ) -> Message | None:
     """Store and broadcast a CHANNEL_MSG_RECV fallback channel message."""
     conversation_key_normalized = conversation_key.upper()
@@ -414,6 +424,7 @@ async def create_fallback_channel_message(
         txt_type=txt_type,
         sender_name=sender_name,
         sender_key=resolved_sender_key,
+        identity_id=identity_id,
     )
     if msg_id is None:
         await handle_duplicate_message(
@@ -455,6 +466,7 @@ async def create_outgoing_direct_message(
     received_at: int,
     broadcast_fn: BroadcastFn,
     message_repository=MessageRepository,
+    identity_id: int | None = None,
 ) -> Message | None:
     """Store and broadcast an outgoing direct message."""
     msg_id = await message_repository.create(
@@ -464,6 +476,7 @@ async def create_outgoing_direct_message(
         sender_timestamp=sender_timestamp,
         received_at=received_at,
         outgoing=True,
+        identity_id=identity_id,
     )
     if msg_id is None:
         return None
@@ -477,6 +490,7 @@ async def create_outgoing_direct_message(
         received_at=received_at,
         outgoing=True,
         acked=0,
+        identity_id=identity_id,
     )
     broadcast_message(message=message, broadcast_fn=broadcast_fn)
     return message
@@ -494,6 +508,7 @@ async def create_outgoing_channel_message(
     broadcast_fn: BroadcastFn,
     broadcast: bool = True,
     message_repository=MessageRepository,
+    identity_id: int | None = None,
 ) -> Message | None:
     """Store and broadcast an outgoing channel message."""
     msg_id = await message_repository.create(
@@ -505,6 +520,7 @@ async def create_outgoing_channel_message(
         outgoing=True,
         sender_name=sender_name,
         sender_key=sender_key,
+        identity_id=identity_id,
     )
     if msg_id is None:
         return None
@@ -519,6 +535,7 @@ async def create_outgoing_channel_message(
         sender_key=sender_key,
         channel_name=channel_name,
         message_repository=message_repository,
+        identity_id=identity_id,
     )
     if broadcast:
         broadcast_message(message=message, broadcast_fn=broadcast_fn)

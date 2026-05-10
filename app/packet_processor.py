@@ -25,10 +25,18 @@ from app.decoder import (
     parse_advertisement,
     parse_packet,
     try_decrypt_dm,
+    try_decrypt_dm_multi,
     try_decrypt_packet_with_channel_key,
     try_decrypt_path,
 )
-from app.keystore import get_private_key, get_public_key, has_private_key
+from app.keystore import (
+    IdentitySlot,
+    get_active_slot,
+    get_private_key,
+    get_public_key,  # noqa: F401 — re-exported for tests that patch this attribute
+    get_slots_for_first_byte,
+    has_private_key,
+)
 from app.models import (
     Contact,
     ContactUpsert,
@@ -104,6 +112,7 @@ async def create_dm_message_from_decrypted(
     snr: float | None = None,
     outgoing: bool = False,
     realtime: bool = True,
+    identity_id: int | None = None,
 ) -> int | None:
     """Store a decrypted direct message via the shared message service."""
     return await _create_dm_message_from_decrypted(
@@ -119,6 +128,7 @@ async def create_dm_message_from_decrypted(
         outgoing=outgoing,
         realtime=realtime,
         broadcast_fn=broadcast_event,
+        identity_id=identity_id,
     )
 
 
@@ -127,8 +137,14 @@ async def run_historical_dm_decryption(
     contact_public_key_bytes: bytes,
     contact_public_key_hex: str,
     display_name: str | None = None,
+    identity_id: int | None = None,
 ) -> None:
-    """Background task to decrypt historical DM packets with contact's key."""
+    """Background task to decrypt historical DM packets with contact's key.
+
+    ``identity_id`` is recorded on each newly-decrypted message; defaults to
+    the active identity when omitted (legacy callers from the per-contact
+    Key Directory flow).
+    """
     from app.websocket import broadcast_success
 
     total = 0
@@ -138,6 +154,10 @@ async def run_historical_dm_decryption(
 
     # Derive our public key from the private key
     our_public_key_bytes = derive_public_key(private_key_bytes)
+
+    if identity_id is None:
+        active = get_active_slot()
+        identity_id = active.identity_id if active else None
 
     async for (
         packet_id,
@@ -191,6 +211,7 @@ async def run_historical_dm_decryption(
                 path_len=path_len,
                 outgoing=outgoing,
                 realtime=False,  # Historical decryption should not trigger fanout
+                identity_id=identity_id,
             )
 
             if msg_id is not None:
@@ -213,6 +234,61 @@ async def run_historical_dm_decryption(
             f"Historical decrypt complete for {name}",
             f"Decrypted {decrypted_count} message{'s' if decrypted_count != 1 else ''}",
         )
+
+
+async def run_historical_dm_decryption_for_identity(identity_id: int) -> None:
+    """Re-attempt decryption of all undecrypted DMs against one new identity.
+
+    Called when a new identity is imported via the API. Walks every contact
+    in the address book and tries the new identity's private key against
+    every undecrypted TEXT_MESSAGE packet. Successful decryptions are stored
+    with ``identity_id`` set so the new identity's history backfills cleanly.
+    """
+    from app.keystore import get_slot_by_id
+    from app.websocket import broadcast_success
+
+    slot = get_slot_by_id(identity_id)
+    if slot is None:
+        logger.warning(
+            "Skipping historical decryption for identity %d: not loaded in keystore",
+            identity_id,
+        )
+        return
+
+    logger.info(
+        "Starting historical DM decryption for new identity %s (id=%d)",
+        slot.name,
+        identity_id,
+    )
+
+    contacts = await ContactRepository.list_for_decrypt_scan()
+    if not contacts:
+        logger.info("No contacts in address book; nothing to decrypt for identity %d", identity_id)
+        return
+
+    decrypted_total = 0
+    for contact in contacts:
+        if len(contact.public_key) != 64:
+            continue
+        try:
+            contact_public_key_bytes = bytes.fromhex(contact.public_key)
+        except ValueError:
+            continue
+
+        before = decrypted_total
+        await run_historical_dm_decryption(
+            slot.private_key,
+            contact_public_key_bytes,
+            contact.public_key.lower(),
+            display_name=contact.name,
+            identity_id=identity_id,
+        )
+        decrypted_total += max(0, before)  # run_historical_dm_decryption logs/broadcasts itself
+
+    broadcast_success(
+        f"Historical decrypt complete for identity {slot.name}",
+        f"Scanned {len(contacts)} contacts",
+    )
 
 
 async def start_historical_dm_decryption(
@@ -571,139 +647,168 @@ async def _process_direct_message(
     """
     Process a TEXT_MESSAGE (direct message) packet.
 
-    Uses the stored private key and tries to decrypt with known contacts.
-    The src_hash (first byte of sender's public key) is used to narrow down
-    candidate contacts for decryption.
+    Tries every loaded local identity against the packet, narrowed by the
+    payload's dest_hash / src_hash first-byte match. The first identity that
+    decrypts a MAC-valid plaintext wins; the resulting message is tagged with
+    that identity's id. With the multi-identity registry, a base station can
+    receive DMs addressed to any of N stored keypairs.
     """
     if not has_private_key():
-        # No private key available - can't decrypt DMs
+        # No identity loaded - can't decrypt DMs
         return None
 
-    private_key = get_private_key()
-    our_public_key = get_public_key()
-    if private_key is None or our_public_key is None:
-        return None
-
-    # Parse packet to get the payload for src_hash extraction
     if packet_info is None:
         packet_info = parse_packet(raw_bytes)
     if packet_info is None or packet_info.payload is None:
         return None
-
-    # Extract src_hash from payload (second byte: [dest_hash:1][src_hash:1][MAC:2][ciphertext])
     if len(packet_info.payload) < 4:
         return None
 
-    dest_hash = format(packet_info.payload[0], "02x").lower()
-    src_hash = format(packet_info.payload[1], "02x").lower()
+    dest_hash_byte = packet_info.payload[0]
+    src_hash_byte = packet_info.payload[1]
+    dest_hash = format(dest_hash_byte, "02x").lower()
+    src_hash = format(src_hash_byte, "02x").lower()
 
-    # Check if this message involves us (either as sender or recipient)
-    our_first_byte = format(our_public_key[0], "02x").lower()
-
-    # Determine direction based on which hash matches us:
-    # - dest_hash == us AND src_hash != us -> incoming (addressed to us from someone else)
-    # - src_hash == us AND dest_hash != us -> outgoing (we sent to someone else)
-    # - Both match us -> ambiguous (our first byte matches contact's), default to incoming
-    # - Neither matches us -> not our message
-    if dest_hash == our_first_byte and src_hash != our_first_byte:
-        is_outgoing = False  # Definitely incoming
-    elif src_hash == our_first_byte and dest_hash != our_first_byte:
-        is_outgoing = True  # Definitely outgoing
-    elif dest_hash == our_first_byte and src_hash == our_first_byte:
-        # Ambiguous: our first byte matches contact's first byte (1/256 chance)
-        # Default to incoming since dest_hash matching us is more indicative
-        is_outgoing = False
-        logger.debug("Ambiguous DM direction (first bytes match), defaulting to incoming")
-    else:
-        # Neither hash matches us - not our message
+    # Candidate identities by direction. dest_hash matches one of OUR keys for
+    # an incoming DM (someone sent it to us); src_hash matches one of OUR keys
+    # for an outgoing DM (we sent it). Both directions can have candidates if
+    # two of our identities share a first byte — try both.
+    inbound_slots = get_slots_for_first_byte(dest_hash_byte)
+    outbound_slots = get_slots_for_first_byte(src_hash_byte)
+    if not inbound_slots and not outbound_slots:
         return None
 
-    # Find candidate contacts based on the relevant hash
-    # For incoming: match src_hash (sender's first byte)
-    # For outgoing: match dest_hash (recipient's first byte)
-    match_hash = dest_hash if is_outgoing else src_hash
+    # Contacts matching the *other* hash. For an inbound DM, the contact is
+    # the sender (src_hash); for outbound, the recipient (dest_hash). Try both
+    # candidate sets — the matching MAC tells us the real direction.
+    contacts_by_src = await ContactRepository.get_by_pubkey_first_byte(src_hash)
+    contacts_by_dest = (
+        await ContactRepository.get_by_pubkey_first_byte(dest_hash)
+        if dest_hash != src_hash
+        else contacts_by_src
+    )
 
-    # Get contacts matching the first byte of public key via targeted SQL query
-    candidate_contacts = await ContactRepository.get_by_pubkey_first_byte(match_hash)
-
-    if not candidate_contacts:
-        logger.debug(
-            "No contacts found matching hash %s for DM decryption",
-            match_hash,
+    inbound_attempt = await _try_dm_match(
+        raw_bytes=raw_bytes,
+        slots=inbound_slots,
+        contacts=contacts_by_src,
+    )
+    outbound_attempt = (
+        await _try_dm_match(
+            raw_bytes=raw_bytes,
+            slots=outbound_slots,
+            contacts=contacts_by_dest,
         )
+        if not inbound_attempt
+        else None
+    )
+
+    if inbound_attempt is None and outbound_attempt is None:
+        candidate_count = len(inbound_slots) + len(outbound_slots)
+        logger.debug("Could not decrypt DM with any of %d candidate identities", candidate_count)
         return None
 
-    # Try decrypting with each candidate contact
-    for contact in candidate_contacts:
+    is_outgoing = inbound_attempt is None
+    chosen = inbound_attempt or outbound_attempt
+    assert chosen is not None  # at least one attempt matched (asserted above)
+    decrypted, identity_id, contact = chosen
+    slot = get_active_slot()
+    our_pubkey_hex_for_path = decrypted.dest_hash + "..." if slot is None else slot.public_key.hex()
+    matched_slot = next(
+        (s for s in [*inbound_slots, *outbound_slots] if s.identity_id == identity_id),
+        None,
+    )
+    our_pubkey_hex = matched_slot.public_key.hex() if matched_slot else our_pubkey_hex_for_path
+
+    # In the ambiguous direction case (both first bytes match), check if a
+    # matching outgoing message already exists — if so, this is our own
+    # outgoing echo and should be treated as such instead of creating a
+    # duplicate incoming row.
+    effective_outgoing = is_outgoing
+    if not is_outgoing and dest_hash == src_hash:
+        existing_outgoing = await MessageRepository.get_by_content(
+            msg_type="PRIV",
+            conversation_key=contact.public_key.lower(),
+            text=decrypted.message,
+            sender_timestamp=decrypted.timestamp,
+            outgoing=True,
+        )
+        if existing_outgoing is not None:
+            effective_outgoing = True
+            logger.debug(
+                "Ambiguous DM resolved as outgoing echo (matched existing sent msg %d)",
+                existing_outgoing.id,
+            )
+
+    logger.debug(
+        "Decrypted DM %s contact %s as identity %d: %s",
+        "to" if effective_outgoing else "from",
+        contact.name or contact.public_key[:12],
+        identity_id,
+        decrypted.message[:50] if decrypted.message else "",
+    )
+
+    msg_id = await create_dm_message_from_decrypted(
+        packet_id=packet_id,
+        decrypted=decrypted,
+        their_public_key=contact.public_key,
+        our_public_key=our_pubkey_hex,
+        received_at=timestamp,
+        path=packet_info.path.hex() if packet_info else None,
+        path_len=packet_info.path_length if packet_info else None,
+        rssi=rssi,
+        snr=snr,
+        outgoing=effective_outgoing,
+        identity_id=identity_id,
+    )
+
+    return {
+        "decrypted": True,
+        "contact_name": contact.name,
+        "sender": contact.name or contact.public_key[:12],
+        "message_id": msg_id,
+        "contact_key": contact.public_key,
+        "sender_timestamp": decrypted.timestamp,
+        "message": decrypted.message,
+        "identity_id": identity_id,
+    }
+
+
+async def _try_dm_match(
+    *,
+    raw_bytes: bytes,
+    slots: list[IdentitySlot],
+    contacts: list[Contact],
+) -> tuple[DecryptedDirectMessage, int, Contact] | None:
+    """Try every (slot, contact) pair until one MAC-decrypts the DM.
+
+    Returns the decrypted message, the identity_id of the matching slot, and
+    the contact whose public key produced the valid shared secret. The
+    identity-side narrowing already happened upstream (caller passed only the
+    slots whose first byte matches the relevant hash); here we loop over
+    contacts, calling try_decrypt_dm_multi once per contact to amortize the
+    packet parse across the slot list.
+    """
+    if not slots or not contacts:
+        return None
+
+    slot_keys = [(s.private_key, s.public_key, s.identity_id) for s in slots]
+
+    for contact in contacts:
+        # Skip prefix-only / partial contact records: ECDH needs a full
+        # 32-byte pubkey. Anything else just wastes cycles and risks reaching
+        # nacl with garbage input.
+        if len(contact.public_key) != 64:
+            continue
         try:
             contact_public_key = bytes.fromhex(contact.public_key)
         except ValueError:
             continue
 
-        # For incoming messages, pass our_public_key to enable the dest_hash filter
-        # For outgoing messages, skip the filter (dest_hash is the recipient, not us)
-        result = try_decrypt_dm(
-            raw_bytes,
-            private_key,
-            contact_public_key,
-            our_public_key=our_public_key if not is_outgoing else None,
-        )
-
-        if result is not None:
-            # In the ambiguous direction case (both first bytes match), we
-            # defaulted to incoming.  Check if a matching outgoing message
-            # already exists — if so, this is actually our own outgoing echo
-            # and should be treated as such instead of creating a duplicate
-            # incoming row.
-            effective_outgoing = is_outgoing
-            if not is_outgoing and dest_hash == src_hash:
-                existing_outgoing = await MessageRepository.get_by_content(
-                    msg_type="PRIV",
-                    conversation_key=contact.public_key.lower(),
-                    text=result.message,
-                    sender_timestamp=result.timestamp,
-                    outgoing=True,
-                )
-                if existing_outgoing is not None:
-                    effective_outgoing = True
-                    logger.debug(
-                        "Ambiguous DM resolved as outgoing echo (matched existing sent msg %d)",
-                        existing_outgoing.id,
-                    )
-
-            logger.debug(
-                "Decrypted DM %s contact %s: %s",
-                "to" if effective_outgoing else "from",
-                contact.name or contact.public_key[:12],
-                result.message[:50] if result.message else "",
-            )
-
-            # Create message (or add path to existing if duplicate)
-            msg_id = await create_dm_message_from_decrypted(
-                packet_id=packet_id,
-                decrypted=result,
-                their_public_key=contact.public_key,
-                our_public_key=our_public_key.hex(),
-                received_at=timestamp,
-                path=packet_info.path.hex() if packet_info else None,
-                path_len=packet_info.path_length if packet_info else None,
-                rssi=rssi,
-                snr=snr,
-                outgoing=effective_outgoing,
-            )
-
-            return {
-                "decrypted": True,
-                "contact_name": contact.name,
-                "sender": contact.name or contact.public_key[:12],
-                "message_id": msg_id,
-                "contact_key": contact.public_key,
-                "sender_timestamp": result.timestamp,
-                "message": result.message,
-            }
-
-    # Couldn't decrypt with any known contact
-    logger.debug("Could not decrypt DM with any of %d candidate contacts", len(candidate_contacts))
+        match = try_decrypt_dm_multi(raw_bytes, slot_keys, contact_public_key)
+        if match is not None:
+            decrypted, identity_id = match
+            return decrypted, identity_id, contact
     return None
 
 
@@ -712,13 +817,13 @@ async def _process_path_packet(
     timestamp: int,
     packet_info: PacketInfo | None,
 ) -> None:
-    """Process a PATH packet and update the learned direct route."""
-    if not has_private_key():
-        return
+    """Process a PATH packet and update the learned direct route.
 
-    private_key = get_private_key()
-    our_public_key = get_public_key()
-    if private_key is None or our_public_key is None:
+    Tries all loaded identities whose first byte matches the dest_hash. Path
+    packets carry no identity attribution beyond the dest_hash — once we find
+    one that decrypts, we update the contact's route and stop.
+    """
+    if not has_private_key():
         return
 
     if packet_info is None:
@@ -726,10 +831,11 @@ async def _process_path_packet(
     if packet_info is None or packet_info.payload is None or len(packet_info.payload) < 4:
         return
 
-    dest_hash = format(packet_info.payload[0], "02x").lower()
+    dest_hash_byte = packet_info.payload[0]
     src_hash = format(packet_info.payload[1], "02x").lower()
-    our_first_byte = format(our_public_key[0], "02x").lower()
-    if dest_hash != our_first_byte:
+
+    candidate_slots = get_slots_for_first_byte(dest_hash_byte)
+    if not candidate_slots:
         return
 
     candidate_contacts = await ContactRepository.get_by_pubkey_first_byte(src_hash)
@@ -745,12 +851,16 @@ async def _process_path_packet(
         except ValueError:
             continue
 
-        result = try_decrypt_path(
-            raw_packet=raw_bytes,
-            our_private_key=private_key,
-            their_public_key=contact_public_key,
-            our_public_key=our_public_key,
-        )
+        result = None
+        for slot in candidate_slots:
+            result = try_decrypt_path(
+                raw_packet=raw_bytes,
+                our_private_key=slot.private_key,
+                their_public_key=contact_public_key,
+                our_public_key=slot.public_key,
+            )
+            if result is not None:
+                break
         if result is None:
             continue
 

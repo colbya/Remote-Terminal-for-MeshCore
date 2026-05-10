@@ -166,10 +166,7 @@ describe('KeyDirectoryView', () => {
     // Two distinct keys both claiming "Alice" — the impersonation conflict signal.
     mockGetLookup.mockResolvedValue({
       query: 'Alice',
-      results: [
-        entry({ name: 'Alice' }),
-        entry({ name: 'Alice', public_key: 'cc'.repeat(32) }),
-      ],
+      results: [entry({ name: 'Alice' }), entry({ name: 'Alice', public_key: 'cc'.repeat(32) })],
       sibling_names: [],
       distinct_keys: 2,
     });

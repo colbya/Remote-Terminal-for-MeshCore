@@ -212,9 +212,7 @@ class TestListPaginated:
         await AdvertObservationRepository.record(
             public_key="aa" * 32, name="A_lice", timestamp=1000
         )
-        await AdvertObservationRepository.record(
-            public_key="bb" * 32, name="Alice", timestamp=1000
-        )
+        await AdvertObservationRepository.record(public_key="bb" * 32, name="Alice", timestamp=1000)
         # Without escaping, "_" would match any char and return both rows.
         rows, total = await AdvertObservationRepository.list_paginated(q="_")
         assert total == 1

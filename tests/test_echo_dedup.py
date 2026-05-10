@@ -25,6 +25,33 @@ OUR_PUB = "FACE123334789E2B81519AFDBC39A3C9EB7EA3457AD367D3243597A484847E46"
 SENDER_TIMESTAMP = 1700000000
 
 
+def _synthetic_slot(public_key_bytes: bytes, private_key_bytes: bytes | None = None):
+    """Build a synthetic IdentitySlot for direction-detection tests.
+
+    Direction detection only inspects ``public_key`` first byte, so the
+    private key is opaque (zeros work). The new multi-identity registry-based
+    DM processor finds candidates via ``get_slots_for_first_byte``.
+    """
+    from app.keystore import IdentitySlot
+
+    return IdentitySlot(
+        identity_id=1,
+        name="__test__",
+        public_key=public_key_bytes,
+        private_key=private_key_bytes if private_key_bytes is not None else b"\x00" * 64,
+        is_active=True,
+        is_bot=False,
+        advertise_enabled=False,
+        last_active_at=None,
+    )
+
+
+def _slots_for_byte(public_key_bytes: bytes):
+    """Return a callable for ``get_slots_for_first_byte`` patches."""
+    slot = _synthetic_slot(public_key_bytes)
+    return lambda b: [slot] if b == public_key_bytes[0] else []
+
+
 class TestChannelEchoDetection:
     """Test echo detection for outgoing channel messages.
 
@@ -771,10 +798,13 @@ class TestDirectMessageDirectionDetection:
     DIFFERENT_CONTACT_PUB = CONTACT_PUB  # starts with "a1"
     DIFFERENT_FIRST_BYTE = "a1"
 
-    # Contact whose first byte matches ours ("fa...")
+    # Contact whose first byte matches ours ("fa..."). Must be exactly 64 hex chars
+    # because the multi-identity decryption path now strictly requires full
+    # 32-byte pubkeys (prefix-only contacts are skipped to avoid reaching the
+    # ECDH primitive with garbage input).
     SAME_BYTE_CONTACT_PUB = (
-        "fa" + "b2c3d3ba9f5fa8705b9845fe11cc6f01d1d49caaf4d122ac7121663c5beec7"[2:]
-    )
+        "fa" + "b2c3d3ba9f5fa8705b9845fe11cc6f01d1d49caaf4d122ac7121663c5beec7"
+    )[:64]
 
     @pytest.mark.asyncio
     async def test_incoming_message_detected(self, test_db, captured_broadcasts):
@@ -812,7 +842,18 @@ class TestDirectMessageDirectionDetection:
             patch("app.packet_processor.has_private_key", return_value=True),
             patch("app.packet_processor.get_private_key", return_value=b"\x00" * 32),
             patch("app.packet_processor.get_public_key", return_value=self.OUR_PUB_BYTES),
-            patch("app.packet_processor.try_decrypt_dm", return_value=decrypted),
+            patch(
+                "app.packet_processor.get_slots_for_first_byte",
+                side_effect=_slots_for_byte(self.OUR_PUB_BYTES),
+            ),
+            patch(
+                "app.packet_processor.get_active_slot",
+                return_value=_synthetic_slot(self.OUR_PUB_BYTES),
+            ),
+            patch(
+                "app.packet_processor.try_decrypt_dm_multi",
+                return_value=(decrypted, 1),
+            ),
             patch("app.packet_processor.broadcast_event", mock_broadcast),
         ):
             result = await _process_direct_message(
@@ -863,7 +904,18 @@ class TestDirectMessageDirectionDetection:
             patch("app.packet_processor.has_private_key", return_value=True),
             patch("app.packet_processor.get_private_key", return_value=b"\x00" * 32),
             patch("app.packet_processor.get_public_key", return_value=self.OUR_PUB_BYTES),
-            patch("app.packet_processor.try_decrypt_dm", return_value=decrypted),
+            patch(
+                "app.packet_processor.get_slots_for_first_byte",
+                side_effect=_slots_for_byte(self.OUR_PUB_BYTES),
+            ),
+            patch(
+                "app.packet_processor.get_active_slot",
+                return_value=_synthetic_slot(self.OUR_PUB_BYTES),
+            ),
+            patch(
+                "app.packet_processor.try_decrypt_dm_multi",
+                return_value=(decrypted, 1),
+            ),
             patch("app.packet_processor.broadcast_event", mock_broadcast),
         ):
             result = await _process_direct_message(
@@ -921,7 +973,18 @@ class TestDirectMessageDirectionDetection:
             patch("app.packet_processor.has_private_key", return_value=True),
             patch("app.packet_processor.get_private_key", return_value=b"\x00" * 32),
             patch("app.packet_processor.get_public_key", return_value=self.OUR_PUB_BYTES),
-            patch("app.packet_processor.try_decrypt_dm", return_value=decrypted),
+            patch(
+                "app.packet_processor.get_slots_for_first_byte",
+                side_effect=_slots_for_byte(self.OUR_PUB_BYTES),
+            ),
+            patch(
+                "app.packet_processor.get_active_slot",
+                return_value=_synthetic_slot(self.OUR_PUB_BYTES),
+            ),
+            patch(
+                "app.packet_processor.try_decrypt_dm_multi",
+                return_value=(decrypted, 1),
+            ),
             patch("app.packet_processor.broadcast_event", mock_broadcast),
         ):
             result = await _process_direct_message(
@@ -972,7 +1035,18 @@ class TestDirectMessageDirectionDetection:
             patch("app.packet_processor.has_private_key", return_value=True),
             patch("app.packet_processor.get_private_key", return_value=b"\x00" * 32),
             patch("app.packet_processor.get_public_key", return_value=self.OUR_PUB_BYTES),
-            patch("app.packet_processor.try_decrypt_dm", return_value=decrypted),
+            patch(
+                "app.packet_processor.get_slots_for_first_byte",
+                side_effect=_slots_for_byte(self.OUR_PUB_BYTES),
+            ),
+            patch(
+                "app.packet_processor.get_active_slot",
+                return_value=_synthetic_slot(self.OUR_PUB_BYTES),
+            ),
+            patch(
+                "app.packet_processor.try_decrypt_dm_multi",
+                return_value=(decrypted, 1),
+            ),
             patch("app.packet_processor.broadcast_event", mock_broadcast),
         ):
             result = await _process_direct_message(
@@ -1036,7 +1110,18 @@ class TestDirectMessageDirectionDetection:
             patch("app.packet_processor.has_private_key", return_value=True),
             patch("app.packet_processor.get_private_key", return_value=b"\x00" * 32),
             patch("app.packet_processor.get_public_key", return_value=our_pub_bytes),
-            patch("app.packet_processor.try_decrypt_dm", return_value=decrypted),
+            patch(
+                "app.packet_processor.get_slots_for_first_byte",
+                side_effect=_slots_for_byte(our_pub_bytes),
+            ),
+            patch(
+                "app.packet_processor.get_active_slot",
+                return_value=_synthetic_slot(our_pub_bytes),
+            ),
+            patch(
+                "app.packet_processor.try_decrypt_dm_multi",
+                return_value=(decrypted, 1),
+            ),
             patch("app.packet_processor.broadcast_event", mock_broadcast),
         ):
             result = await _process_direct_message(
@@ -1096,7 +1181,18 @@ class TestDirectMessageDirectionDetection:
             patch("app.packet_processor.has_private_key", return_value=True),
             patch("app.packet_processor.get_private_key", return_value=b"\x00" * 32),
             patch("app.packet_processor.get_public_key", return_value=our_pub_bytes),
-            patch("app.packet_processor.try_decrypt_dm", return_value=decrypted),
+            patch(
+                "app.packet_processor.get_slots_for_first_byte",
+                side_effect=_slots_for_byte(our_pub_bytes),
+            ),
+            patch(
+                "app.packet_processor.get_active_slot",
+                return_value=_synthetic_slot(our_pub_bytes),
+            ),
+            patch(
+                "app.packet_processor.try_decrypt_dm_multi",
+                return_value=(decrypted, 1),
+            ),
             patch("app.packet_processor.broadcast_event", mock_broadcast),
         ):
             result = await _process_direct_message(

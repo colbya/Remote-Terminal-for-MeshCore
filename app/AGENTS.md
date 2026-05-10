@@ -58,7 +58,7 @@ app/
 ├── telemetry_interval.py # Shared telemetry interval math for tracked-repeater scheduler
 ├── path_utils.py        # Path hex rendering and hop-width helpers
 ├── region_scope.py      # Normalize/validate regional flood-scope values
-├── keystore.py          # Ephemeral private/public key storage for DM decryption
+├── keystore.py          # Multi-identity registry: slot loaded per Ed25519 keypair, active = the firmware-loaded one
 ├── frontend_static.py   # Mount/serve built frontend (production)
 └── routers/
     ├── health.py
@@ -77,6 +77,7 @@ app/
     ├── statistics.py
     ├── push.py
     ├── key_directory.py
+    ├── identities.py     # Multi-identity CRUD + adverts/global-disable
     └── ws.py
 ```
 
@@ -107,6 +108,16 @@ app/
 - Post-connect setup is timeout-bounded. If initial radio offload/setup hangs too long, the backend logs the failure and broadcasts an `error` toast telling the operator to reboot the radio and restart the server.
 
 ## Important Behaviors
+
+### Multi-identity (Phase 1: receive-only)
+
+- The base station holds N Ed25519 keypairs in the `identities` table. The row marked `is_active=1` represents the identity currently loaded into the radio firmware (only one at a time; enforced by partial unique index `idx_identities_one_active`).
+- `app/keystore.py` is the in-memory registry. `reload_from_db()` loads all live (`deleted_at IS NULL`) identities into `IdentitySlot` records indexed by id and by public-key first byte. Concurrent decryption queries via `get_slots_for_first_byte(b)` see an atomically-swapped snapshot.
+- DM decryption tries every loaded slot whose pubkey first byte matches the packet's `dest_hash` (incoming) or `src_hash` (outgoing). The first MAC-valid match wins and the resulting `Message` row gets `identity_id` set to the matching slot.
+- The legacy single-key API (`get_private_key`, `get_public_key`, `has_private_key`, `set_private_key`) is preserved by delegating to the active slot; existing callers (fanout modules, radio router, lifecycle code) keep working unchanged.
+- Private keys at rest are encrypted with libsodium `crypto_secretbox` using a master key in `data/identity_kek.bin` (mode 0600, generated on first run). Operator opt-out: `MESHCORE_IDENTITY_PLAINTEXT_KEYS=1` stores private keys verbatim with `private_key_kdf='plaintext'`.
+- DM ACK caveat: the radio firmware ACKs only the active identity. DMs to non-active identities arrive but receive no firmware ACK; senders may retry, and dedup by content makes that safe.
+- Phase 1 has no send-as-alternate-identity path; activate stub returns 501 unless already active. Phase 2 adds firmware identity swap; Phase 3 adds custom firmware commands for per-packet key selection.
 
 ### Multibyte routing
 
