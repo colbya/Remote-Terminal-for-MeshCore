@@ -1,17 +1,14 @@
-# MeshCore firmware patch — per-key send commands (Phase 3)
+# MeshCore firmware fork — per-key send (Phase 3)
 
-This directory holds the proposed firmware changes that unlock true
-multi-identity transmission on RemoteTerm. They are sketches against
-[meshcore-dev/MeshCore](https://github.com/meshcore-dev/MeshCore) and
-have **not been built or flashed** in this worktree — the user does not
-have a development radio attached to this environment. Once the firmware
-is forked, built, and flashed to a test device, the backend lights up the
-new code paths automatically (capability detection in
-`app/services/firmware_capabilities.py`).
+This directory documents the firmware changes that unlock true
+multi-identity transmission on RemoteTerm. **The fork now exists** at
+`C:/Projects/meshcore/MeshCore` on branch `feature/per-key-send`. The
+code has been written but **not built or flashed** in this environment —
+final validation requires a development radio.
 
 ## Why custom firmware
 
-Phase 1/2 of multi-identity work without firmware changes:
+Phases 1/2 of multi-identity work without firmware changes:
 
 - Phase 1 receives DMs as N identities by trying every loaded private key
   in software (see `app/decoder.py:try_decrypt_dm_multi`).
@@ -21,140 +18,114 @@ Phase 1/2 of multi-identity work without firmware changes:
 
 Phase 3 eliminates the swap by giving the firmware a small RAM-backed
 key cache and three new commands that take an explicit slot. The radio's
-default identity (the one in flash) stays the firmware's "self," but
-any individual TX can be signed/encrypted under any cached slot.
+default identity (in flash) stays the firmware's "self," but any
+individual TX can be signed/encrypted under any cached slot.
 
-## New companion-protocol commands
+## What the fork actually changed
 
-Three additive commands, no removals, fully backward-compatible:
+Branch: `feature/per-key-send` against meshcore-dev/MeshCore@1a7b361.
 
-| Cmd  | Name                   | Payload                                      | Purpose                                            |
-|------|------------------------|----------------------------------------------|----------------------------------------------------|
-| 0x40 | `LOAD_KEY_SLOT`        | `slot_idx(1) \|\| private_key(64)`           | Load an Ed25519 keypair into RAM slot `slot_idx`.  |
-| 0x41 | `SEND_MSG_WITH_KEY`    | `slot_idx(1) \|\| attempt(1) \|\| timestamp(4) \|\| dest(\*) \|\| text(\*)` | Send a DM signed/encrypted by the slot's keypair. |
-| 0x42 | `SEND_ADVERT_WITH_KEY` | `slot_idx(1) \|\| flood(1)`                  | Broadcast an advert under the slot's keypair.      |
+| File                                              | Change |
+|---------------------------------------------------|--------|
+| `examples/companion_radio/IdentityCache.h` (NEW)  | RAM slot manager (4 slots; slot 0 = device flash identity, slots 1-3 = host-managed) |
+| `examples/companion_radio/IdentityCache.cpp` (NEW)| Same |
+| `examples/companion_radio/MyMesh.h`               | Adds `IdentityCache _identity_cache` member, `sendMessageWithKey` and `createAdvertWithKey` declarations, bumps `FIRMWARE_VERSION` to `v1.15.0+pks1` |
+| `examples/companion_radio/MyMesh.cpp`             | Three new command handlers (`CMD_LOAD_KEY_SLOT`=65, `CMD_SEND_MSG_WITH_KEY`=66, `CMD_SEND_ADVERT_WITH_KEY`=67), `features_v2` field appended to `CMD_DEVICE_QEURY` response, `_identity_cache` bound to `self_id` in `begin()` and re-bound in the `CMD_IMPORT_PRIVATE_KEY` handler, full implementations of `sendMessageWithKey` (computes shared secret freshly without touching the `ContactInfo` cache) and `createAdvertWithKey` (uses device's display name + coords under the slot's keypair) |
 
-Slot count: 4 RAM slots (slot_idx 0..3). Slot 0 is reserved as the
-firmware's flash-resident self (auto-loaded on boot); slots 1..3 are
-operator-managed via `LOAD_KEY_SLOT`. Slot wipe on reboot — keys are RAM
-only, no flash wear.
+No upstream API was modified — `BaseChatMesh::sendMessage`, `createAdvert`,
+`createDatagram`, etc. are all called with explicit `LocalIdentity`
+arguments (which they already accept). The fork only adds new entry
+points alongside.
 
-A capability-discovery extension to the existing `GET_DEVICE_INFO`
-response is needed so the backend can detect whether forked firmware is
-running. Add a `features_v2` bitfield with `FEATURE_PER_KEY_SEND = 0x01`.
+## Companion-protocol additions
 
-## Files to modify in MeshCore firmware
+| Cmd  | Name                     | Payload                                                              |
+|------|--------------------------|----------------------------------------------------------------------|
+| 65   | `CMD_LOAD_KEY_SLOT`      | `slot_idx(1) \|\| private_key(64)`                                   |
+| 66   | `CMD_SEND_MSG_WITH_KEY`  | `slot_idx(1) \|\| attempt(1) \|\| timestamp(4) \|\| pub_prefix(6) \|\| text(*)` |
+| 67   | `CMD_SEND_ADVERT_WITH_KEY` | `slot_idx(1) \|\| flood(1)`                                        |
 
-The patch sketches below assume the upstream layout as of 2026-Q1. Line
-numbers will drift; treat the diffs as scaffolding, not literal patches.
+Slot count: 4 RAM slots (slot_idx 0..3). Slot 0 is reserved for the
+firmware's flash identity (auto-loaded on boot from `self_id`); slots
+1..3 are operator-managed via `LOAD_KEY_SLOT`. Slot wipe on reboot —
+keys live in RAM only, no flash wear.
 
-### `src/Identity.h`
+## Capability discovery
 
-```cpp
-class IdentityCache {
-public:
-    static constexpr size_t kSlotCount = 4;
+`CMD_DEVICE_QEURY` (0x16) response is extended with a 2-byte little-endian
+`features_v2` bitfield appended after `path_hash_mode` (the current v10
+end of the response). Stock firmware doesn't add the field; older
+clients ignore the trailing bytes.
 
-    // Load a keypair into RAM slot. Slot 0 is the device identity and is
-    // auto-populated from flash on boot; loading slot 0 is a no-op error.
-    bool loadSlot(uint8_t slotIdx, const uint8_t privateKey[64]);
-
-    // Read-only access for sign/encrypt paths. Returns nullptr if slot
-    // is unloaded.
-    const Identity* slot(uint8_t slotIdx) const;
-
-    void clearAll();  // called on reboot
-};
+```c
+#define FEATURE_V2_PER_KEY_SEND  0x0001
 ```
 
-### `src/Mesh.cpp` — companion protocol dispatch
+The backend's `app/services/firmware_capabilities.py` checks for the
+feature in two ways (logical OR):
 
-```cpp
-case 0x40:  // LOAD_KEY_SLOT
-    handleLoadKeySlot(payload + 1, len - 1);
-    break;
+1. `device_info["features_v2"] & FEATURE_PER_KEY_SEND` — the canonical
+   signal, used once the upstream Python SDK starts parsing the new field.
+2. `device_info["ver"]` ending in `+pks<N>` — fallback that works today
+   without an SDK change. The fork sets `FIRMWARE_VERSION` to
+   `v1.15.0+pks1`.
 
-case 0x41:  // SEND_MSG_WITH_KEY
-    handleSendMsgWithKey(payload + 1, len - 1);
-    break;
+Either signal is sufficient. When the SDK eventually parses
+`features_v2`, the version-suffix path becomes belt-and-suspenders.
 
-case 0x42:  // SEND_ADVERT_WITH_KEY
-    handleSendAdvertWithKey(payload + 1, len - 1);
-    break;
+## How to use the fork
+
+```powershell
+# 1) The fork is already cloned locally:
+cd C:\Projects\meshcore\MeshCore
+git status   # on branch feature/per-key-send
+
+# 2) Push to your own GitHub fork if you want CI to build the firmware:
+gh repo fork meshcore-dev/MeshCore --remote=false   # if you haven't already
+git remote add my-fork https://github.com/<you>/MeshCore.git
+git push -u my-fork feature/per-key-send
+
+# 3) Build for your target board (PlatformIO):
+pio run -e <your-board-env>   # e.g. pio run -e RAK4631_companion
+
+# 4) Flash:
+pio run -e <your-board-env> -t upload
+
+# 5) Validate:
+cd C:\Projects\meshcore\remoteterm-meshcore-multi-identity
+PYTHONPATH=. uv run python scripts/test_per_key_send.py --transport serial --port <your-port>
 ```
 
-### `src/Mesh.cpp` — handlers (pseudocode)
+## What I haven't done (because no hardware was attached)
 
-```cpp
-void Mesh::handleSendMsgWithKey(const uint8_t* payload, size_t len) {
-    if (len < 1 + 1 + 4 + 1) {
-        sendErr("payload too short");
-        return;
-    }
-    uint8_t slotIdx = payload[0];
-    const Identity* id = identityCache.slot(slotIdx);
-    if (!id) {
-        sendErr("slot unloaded");
-        return;
-    }
-    // Same encryption pipeline as SEND_MSG, but sign/encrypt with `id`
-    // instead of `localIdentity`. Build the packet, sign with id->scalar,
-    // ECDH(id->scalar, dest_pub), AES with shared secret. TX as usual.
-    Packet p = buildDmPacket(id, payload + 1, len - 1);
-    radio.transmit(p);
-    sendOk();
-}
+- **Compile** the firmware. The C++ should be syntactically valid (mirrors
+  patterns from existing handlers in the same file) but the actual build
+  will surface anything I missed — header includes, missing forward
+  declarations, type mismatches.
+- **Flash** to a test device.
+- **Run** `scripts/test_per_key_send.py` against a real radio.
+- **Verify** the advert under the slot's key actually decodes correctly
+  on a second radio, signed by the slot's pubkey not the device's.
 
-void Mesh::handleSendAdvertWithKey(const uint8_t* payload, size_t len) {
-    if (len < 2) { sendErr("payload too short"); return; }
-    uint8_t slotIdx = payload[0];
-    bool flood = payload[1] != 0;
-    const Identity* id = identityCache.slot(slotIdx);
-    if (!id) { sendErr("slot unloaded"); return; }
-    Packet advert = buildAdvert(id, /*name=*/localDeviceName, /*loc=*/localCoords);
-    advert.sign(id->scalar, id->prefix);
-    if (flood) radio.flood(advert); else radio.zeroHop(advert);
-    sendOk();
-}
-```
+If the build complains about something, the most likely culprits are:
 
-### `src/Mesh.cpp` — feature flags in DEVICE_INFO
-
-```cpp
-// In handleGetDeviceInfo:
-out.features_v2 = 0;
-out.features_v2 |= FEATURE_PER_KEY_SEND;  // 0x01
-```
-
-## Estimated effort
-
-Per the original Agent assessment, ~20–40 LOC across the three handlers
-plus ~100 LOC for the slot cache. Plus the feature flag. Plus tests.
-Reasonable weekend-project for someone familiar with the firmware.
-
-## Validation harness
-
-Once flashed, the user can validate the firmware with the Python harness
-at `scripts/test_per_key_send.py` (provided alongside this directory).
-The harness:
-
-1. Connects to the radio and reads `device_info`. Asserts
-   `features_v2 & FEATURE_PER_KEY_SEND` is set.
-2. Generates a fresh keypair locally.
-3. Calls `LOAD_KEY_SLOT(1, private_key)`.
-4. Calls `SEND_ADVERT_WITH_KEY(1, flood=True)`.
-5. Sniffs the air via a second radio (or a co-located Python decoder) and
-   verifies the advert was signed by the new key, not the device's stored
-   key.
-
-If the harness passes, the backend's `firmware_capabilities` detector will
-flip to `per_key_send=True` automatically on next radio connect. Bots
-bound to non-active identities will then run independently of the active
-identity, and the user's identities will be able to send concurrently.
+1. `MAX_ADVERT_DATA_SIZE` and `ADV_TYPE_CHAT` need explicit `#include` —
+   they live in `helpers/AdvertDataHelpers.h` which `MyMesh.cpp` already
+   pulls in transitively, but check.
+2. `MAX_TEXT_LEN` and `MSG_SEND_*` constants come from `BaseChatMesh.h`.
+   Same — already in the include chain.
+3. The `friend`/`protected` access: `BaseChatMesh::createDatagram` is
+   inherited from `mesh::Mesh` as public, so calling from `MyMesh` should
+   be fine. If the compiler complains, the fix is making the new methods
+   `protected:` with a `friend` declaration — but I'd be surprised.
+4. `_radio` is a protected member of `Mesh` — used by `sendMessage`
+   already, so it's accessible from `MyMesh::sendMessageWithKey`.
 
 ## Status
 
-**Implementation prepared, awaiting firmware verification.** No code in
-this PR depends on the firmware patch being merged — capability detection
-defaults to "off," and the per-key send paths fall through to the legacy
-hot-swap behavior on stock firmware.
+**Implementation complete on the firmware fork; awaiting build + flash +
+validation against real hardware.** The backend ships in a state where
+stock firmware is the default — every Phase 3 code path falls back to
+Phase 2 hot-swap behavior until `firmware_capabilities.has_per_key_send()`
+flips on, and that flip happens automatically once a flashed radio
+identifies itself as forked firmware.

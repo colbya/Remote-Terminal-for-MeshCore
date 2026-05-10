@@ -26,10 +26,14 @@ HOST_SLOT_MIN = 1
 HOST_SLOT_MAX = 3
 HOST_SLOT_COUNT = HOST_SLOT_MAX - HOST_SLOT_MIN + 1
 
-# Companion-protocol command bytes (proposed by firmware-patch/README.md).
-CMD_LOAD_KEY_SLOT = 0x40
-CMD_SEND_MSG_WITH_KEY = 0x41
-CMD_SEND_ADVERT_WITH_KEY = 0x42
+# Companion-protocol command bytes — must match the firmware fork's MyMesh.cpp.
+# 65/66/67 (decimal) sit just above the highest stock-firmware command (64 =
+# CMD_GET_DEFAULT_FLOOD_SCOPE) so the patch is additive on the wire. If
+# upstream ever lands a command in this range, bump these constants and the
+# matching #defines in MyMesh.cpp at the same time.
+CMD_LOAD_KEY_SLOT = 65
+CMD_SEND_MSG_WITH_KEY = 66
+CMD_SEND_ADVERT_WITH_KEY = 67
 
 
 async def load_key_into_slot(
@@ -70,18 +74,24 @@ async def send_dm_with_key(
 ) -> bool:
     """Send a DM signed/encrypted by the keypair in ``slot_idx``.
 
-    Wire format (per firmware-patch/README.md): cmd(1) || slot_idx(1) ||
-    attempt(1) || timestamp(4) || dest_pubkey(32) || text(*).
+    Wire format: cmd(1) || slot_idx(1) || attempt(1) || timestamp(4) ||
+    dest_pub_key_prefix(6) || text(*). The firmware uses a 6-byte prefix
+    to ``lookupContactByPubKey`` (matching the legacy CMD_SEND_TXT_MSG
+    convention), so callers can pass either the full 32-byte pubkey or
+    just the first 6 bytes.
     """
     if not has_per_key_send():
         return False
     if slot_idx < HOST_SLOT_MIN or slot_idx > HOST_SLOT_MAX:
         raise ValueError(f"slot_idx {slot_idx} out of range")
+    if len(dest_pubkey) < 6:
+        raise ValueError(f"dest_pubkey must be at least 6 bytes, got {len(dest_pubkey)}")
 
+    pubkey_prefix = dest_pubkey[:6]
     payload = (
         bytes([CMD_SEND_MSG_WITH_KEY, slot_idx, attempt])
         + timestamp.to_bytes(4, "little")
-        + dest_pubkey
+        + pubkey_prefix
         + text.encode("utf-8")
     )
     try:

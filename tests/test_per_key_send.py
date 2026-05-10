@@ -96,8 +96,9 @@ async def test_send_dm_with_key_serializes_correctly():
     assert payload[1] == HOST_SLOT_MIN
     assert payload[2] == 0  # attempt
     assert int.from_bytes(payload[3:7], "little") == timestamp
-    assert payload[7:39] == dest
-    assert payload[39:] == b"hi"
+    # Firmware uses 6-byte pubkey prefix (lookupContactByPubKey convention).
+    assert payload[7:13] == dest[:6]
+    assert payload[13:] == b"hi"
 
 
 @pytest.mark.asyncio
