@@ -79,6 +79,24 @@ async def send_dm_with_key(
     to ``lookupContactByPubKey`` (matching the legacy CMD_SEND_TXT_MSG
     convention), so callers can pass either the full 32-byte pubkey or
     just the first 6 bytes.
+
+    Errors the firmware returns:
+    - ERR_CODE_ILLEGAL_ARG: slot unloaded or out of range
+    - ERR_CODE_NOT_FOUND: recipient pubkey not in contacts
+    - ERR_CODE_BAD_STATE: a stock-path send is in flight; retry once it
+      resolves. Host should already serialize sends via the bot send
+      lock, but the firmware defends against the race anyway.
+    - ERR_CODE_TABLE_FULL: packet pool exhausted
+
+    The firmware reply on success is RESP_CODE_SENT followed by 10 bytes
+    (was 9 in stock): flood-flag(1) expected_ack(4 LE) est_timeout(4 LE)
+    sender_slot(1). The trailing slot byte echoes back the slot the send
+    used, so the host can pair RESP_CODE_SENT with the originating outbox
+    even if multiple per-key sends are in flight.
+
+    PUSH_CODE_SEND_CONFIRMED similarly grew a trailing sender_slot byte
+    (was 9, now 10) so ACKs from the radio can be routed to the right
+    per-identity outbox by the host.
     """
     if not has_per_key_send():
         return False

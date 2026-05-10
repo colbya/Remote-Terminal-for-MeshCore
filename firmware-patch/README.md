@@ -45,6 +45,28 @@ points alongside.
 | 66   | `CMD_SEND_MSG_WITH_KEY`  | `slot_idx(1) \|\| attempt(1) \|\| timestamp(4) \|\| pub_prefix(6) \|\| text(*)` |
 | 67   | `CMD_SEND_ADVERT_WITH_KEY` | `slot_idx(1) \|\| flood(1)`                                        |
 
+### Reply / push frame extensions (v11+)
+
+To let the host route ACKs back to the correct per-identity outbox,
+two existing reply codes grew a trailing `sender_slot(1)` byte. Older
+clients that stop reading at the prior length ignore it.
+
+| Code                       | Stock len | v11+ len | Trailing byte           |
+|----------------------------|-----------|----------|-------------------------|
+| `RESP_CODE_SENT`           | 10        | 11       | `sender_slot` (per-key only) |
+| `PUSH_CODE_SEND_CONFIRMED` | 9         | 10       | `sender_slot` (always)  |
+
+`sender_slot=0` means the stock CMD_SEND_TXT_MSG path (device flash
+identity); 1..3 are the per-key host slots.
+
+### Single-flight send guard
+
+The firmware's `txt_send_timeout` is a single shared global slot. The
+per-key send handler refuses with `ERR_CODE_BAD_STATE` if a stock-path
+send is currently in flight (`txt_send_timeout != 0`), so the per-key
+send doesn't silently stomp the prior timeout. The host should already
+serialize sends via the bot send lock; this is defense in depth.
+
 Slot count: 4 RAM slots (slot_idx 0..3). Slot 0 is reserved for the
 firmware's flash identity (auto-loaded on boot from `self_id`); slots
 1..3 are operator-managed via `LOAD_KEY_SLOT`. Slot wipe on reboot —
