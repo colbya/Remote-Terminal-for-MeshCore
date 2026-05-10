@@ -24,6 +24,7 @@ import {
 import { toast } from '../ui/sonner';
 import { cn } from '@/lib/utils';
 import { api } from '../../api';
+import { useIdentities } from '../../contexts/IdentitiesContext';
 import type { Channel, Contact, FanoutConfig, HealthStatus } from '../../types';
 
 const BotCodeEditor = lazy(() =>
@@ -2280,6 +2281,70 @@ function getHelperBotRules(config: Record<string, unknown>): HelperBotRule[] {
   });
 }
 
+function BotIdentityBindingEditor({
+  config,
+  onChange,
+}: {
+  config: Record<string, unknown>;
+  onChange: (config: Record<string, unknown>) => void;
+}) {
+  const { identities, active } = useIdentities();
+  const bound =
+    typeof config.bot_identity_id === 'number' ? (config.bot_identity_id as number) : null;
+
+  const setBinding = useCallback(
+    (next: number | null) => {
+      const updated = { ...config };
+      if (next === null) {
+        delete updated.bot_identity_id;
+      } else {
+        updated.bot_identity_id = next;
+      }
+      onChange(updated);
+    },
+    [config, onChange]
+  );
+
+  const isInactive = bound !== null && active?.id !== bound;
+  const boundName = identities.find((i) => i.id === bound)?.name ?? null;
+
+  return (
+    <div className="space-y-2 rounded-md border border-input p-3 bg-muted/10">
+      <div className="space-y-0.5">
+        <Label className="text-sm font-medium">Bot identity binding</Label>
+        <p className="text-xs text-muted-foreground">
+          Restrict this bot to one of your stored identities. The bot only sends/responds when that
+          identity is the radio's active one — useful for a dedicated bot keypair separate from your
+          personal identities. Leave as &quot;Any active identity&quot; to keep the legacy behavior
+          (runs whenever the radio is connected).
+        </p>
+      </div>
+      <select
+        value={bound ?? ''}
+        onChange={(e) => setBinding(e.target.value === '' ? null : Number(e.target.value))}
+        className="w-full rounded-md border border-input bg-background px-2 py-1 text-sm"
+      >
+        <option value="">Any active identity</option>
+        {identities.map((identity) => (
+          <option key={identity.id} value={identity.id}>
+            {identity.name}
+            {identity.is_bot ? ' [bot]' : ''}
+            {identity.is_active ? ' (active)' : ''}
+          </option>
+        ))}
+      </select>
+      {isInactive && (
+        <p className="text-xs text-warning">
+          ⚠ This bot is currently <strong>inactive</strong> — bound to{' '}
+          {boundName ? <strong>{boundName}</strong> : `identity ${bound}`}, but the active identity
+          is {active ? <strong>{active.name}</strong> : 'none'}. Activate the bound identity (or
+          pick a different binding) to enable this bot.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function HelperBotConfigEditor({
   config,
   onChange,
@@ -3845,6 +3910,10 @@ export function SettingsFanoutSection({
             onChange={setEditConfig}
             onScopeChange={setEditScope}
           />
+        )}
+
+        {(detailType === 'helper_bot' || detailType === 'key_directory_responder') && (
+          <BotIdentityBindingEditor config={editConfig} onChange={setEditConfig} />
         )}
 
         <Separator />

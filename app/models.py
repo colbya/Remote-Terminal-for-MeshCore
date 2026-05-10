@@ -910,6 +910,14 @@ class AppSettings(BaseModel):
             "are automatically byte-perfect resent once (within the 30-second dedup window)"
         ),
     )
+    adverts_globally_disabled: bool = Field(
+        default=False,
+        description=(
+            "Global advert kill switch — when true, all adverts are suppressed regardless "
+            "of per-identity advertise_enabled. Hooked by external geo-fence triggers via "
+            "POST /api/identities/adverts/global-disable."
+        ),
+    )
 
 
 class BusyChannel(BaseModel):

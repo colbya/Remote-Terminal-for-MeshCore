@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useState } from 'react';
-import { Bot, KeyRound, Plus, Trash2, Loader2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Bot, KeyRound, Plus, Trash2, Loader2, Power, AlertTriangle } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
@@ -41,6 +41,20 @@ export function SettingsIdentitiesSection({ className }: Props) {
   const { identities, loading, refresh } = useIdentities();
   const [busyId, setBusyId] = useState<number | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Identity | null>(null);
+  const [confirmActivate, setConfirmActivate] = useState<Identity | null>(null);
+  const [globalDisabled, setGlobalDisabled] = useState(false);
+
+  // Seed the kill-switch checkbox from the persisted DB value. Without this,
+  // an external geo-fence script that flipped the flag wouldn't be reflected
+  // and the user's first click would inadvertently re-enable adverts.
+  useEffect(() => {
+    api
+      .getSettings()
+      .then((settings) => setGlobalDisabled(Boolean(settings.adverts_globally_disabled)))
+      .catch(() => {
+        // Older backends won't have the field; default to false (the previous behavior).
+      });
+  }, []);
 
   const onCreate = useCallback(
     async (payload: { name: string; private_key_hex: string; is_bot: boolean }) => {
@@ -89,6 +103,52 @@ export function SettingsIdentitiesSection({ className }: Props) {
     [refresh]
   );
 
+  const onActivate = useCallback(
+    async (identity: Identity) => {
+      setBusyId(identity.id);
+      try {
+        await api.activateIdentity(identity.id);
+        toast.success(`Activated "${identity.name}"`, {
+          description: 'Radio firmware reloaded; advert sent on the mesh.',
+        });
+        setConfirmActivate(null);
+        await refresh();
+      } catch (err) {
+        toast.error('Activate failed', { description: String(err) });
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [refresh]
+  );
+
+  const onToggleAdvertise = useCallback(
+    async (identity: Identity, next: boolean) => {
+      setBusyId(identity.id);
+      try {
+        await api.updateIdentity(identity.id, { advertise_enabled: next });
+        await refresh();
+      } catch (err) {
+        toast.error('Advertise toggle failed', { description: String(err) });
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [refresh]
+  );
+
+  const onToggleGlobalDisable = useCallback(async (next: boolean) => {
+    try {
+      await api.setAdvertsGloballyDisabled(next);
+      setGlobalDisabled(next);
+      toast.success(
+        next ? 'All adverts disabled — radio will stop announcing presence.' : 'Adverts re-enabled.'
+      );
+    } catch (err) {
+      toast.error('Global toggle failed', { description: String(err) });
+    }
+  }, []);
+
   const activeCount = useMemo(() => identities.filter((i) => i.is_active).length, [identities]);
 
   return (
@@ -125,6 +185,8 @@ export function SettingsIdentitiesSection({ className }: Props) {
                 disabled={busyId !== null && busyId !== identity.id}
                 onRename={(name) => onRename(identity, name)}
                 onDelete={() => setConfirmDelete(identity)}
+                onActivate={() => setConfirmActivate(identity)}
+                onToggleAdvertise={(next) => onToggleAdvertise(identity, next)}
               />
             ))
           )}
@@ -137,6 +199,61 @@ export function SettingsIdentitiesSection({ className }: Props) {
           )}
         </div>
       </div>
+
+      <div className="mt-4 rounded-md border border-input p-3 flex items-center gap-3">
+        <Checkbox
+          checked={globalDisabled}
+          onCheckedChange={(v) => onToggleGlobalDisable(v === true)}
+          id="global-advert-disable"
+        />
+        <Label htmlFor="global-advert-disable" className="text-sm leading-snug cursor-pointer">
+          <span className="flex items-center gap-2 font-medium">
+            <AlertTriangle className="size-4 text-warning" />
+            Disable all adverts globally
+          </span>
+          <span className="text-xs text-muted-foreground block mt-0.5">
+            Geo-fence integration: external scripts can flip this via{' '}
+            <code className="font-mono">POST /api/identities/adverts/global-disable</code> to
+            suppress adverts when you're away from home. Per-identity advertise toggles are AND'd
+            with this flag.
+          </span>
+        </Label>
+      </div>
+
+      <Dialog
+        open={confirmActivate !== null}
+        onOpenChange={(open) => !open && setConfirmActivate(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Switch active identity?</DialogTitle>
+            <DialogDescription>
+              <p className="mb-2">
+                Activating <strong>{confirmActivate?.name}</strong> writes its private key into the
+                radio's flash memory. The radio will broadcast a fresh advert under this identity.
+              </p>
+              <p className="text-xs text-warning">
+                Flash wear: this identity has been activated{' '}
+                <strong>{confirmActivate?.activation_count ?? 0}</strong> time
+                {confirmActivate?.activation_count === 1 ? '' : 's'}. Frequent swaps shorten the
+                radio's flash life — use deliberately.
+              </p>
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setConfirmActivate(null)}>
+              Cancel
+            </Button>
+            <Button
+              onClick={() => confirmActivate && onActivate(confirmActivate)}
+              disabled={busyId !== null}
+            >
+              {busyId !== null && <Loader2 className="size-4 animate-spin mr-2" />}
+              Activate
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={confirmDelete !== null}
@@ -285,9 +402,18 @@ interface RowProps {
   disabled: boolean;
   onRename: (name: string) => void;
   onDelete: () => void;
+  onActivate: () => void;
+  onToggleAdvertise: (next: boolean) => void;
 }
 
-function IdentityRow({ identity, disabled, onRename, onDelete }: RowProps) {
+function IdentityRow({
+  identity,
+  disabled,
+  onRename,
+  onDelete,
+  onActivate,
+  onToggleAdvertise,
+}: RowProps) {
   const [editingName, setEditingName] = useState(false);
   const [draft, setDraft] = useState(identity.name);
   const color = colorFromPubkey(identity.public_key);
@@ -359,13 +485,26 @@ function IdentityRow({ identity, disabled, onRename, onDelete }: RowProps) {
       </div>
 
       <div className="flex items-center gap-2">
-        <label
-          className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-not-allowed"
-          title="Per-identity advert toggle activates in Phase 2"
-        >
-          <Checkbox checked={identity.advertise_enabled} disabled />
+        <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
+          <Checkbox
+            checked={identity.advertise_enabled}
+            onCheckedChange={(v) => onToggleAdvertise(v === true)}
+            disabled={disabled}
+          />
           Advertise
         </label>
+        {!identity.is_active && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={onActivate}
+            disabled={disabled}
+            title="Switch the radio to this identity (writes flash)"
+          >
+            <Power className="size-3.5 mr-1" />
+            Activate
+          </Button>
+        )}
         <Button
           variant="ghost"
           size="icon"

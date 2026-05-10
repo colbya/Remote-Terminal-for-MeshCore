@@ -109,7 +109,7 @@ app/
 
 ## Important Behaviors
 
-### Multi-identity (Phase 1: receive-only)
+### Multi-identity
 
 - The base station holds N Ed25519 keypairs in the `identities` table. The row marked `is_active=1` represents the identity currently loaded into the radio firmware (only one at a time; enforced by partial unique index `idx_identities_one_active`).
 - `app/keystore.py` is the in-memory registry. `reload_from_db()` loads all live (`deleted_at IS NULL`) identities into `IdentitySlot` records indexed by id and by public-key first byte. Concurrent decryption queries via `get_slots_for_first_byte(b)` see an atomically-swapped snapshot.
@@ -117,7 +117,14 @@ app/
 - The legacy single-key API (`get_private_key`, `get_public_key`, `has_private_key`, `set_private_key`) is preserved by delegating to the active slot; existing callers (fanout modules, radio router, lifecycle code) keep working unchanged.
 - Private keys at rest are encrypted with libsodium `crypto_secretbox` using a master key in `data/identity_kek.bin` (mode 0600, generated on first run). Operator opt-out: `MESHCORE_IDENTITY_PLAINTEXT_KEYS=1` stores private keys verbatim with `private_key_kdf='plaintext'`.
 - DM ACK caveat: the radio firmware ACKs only the active identity. DMs to non-active identities arrive but receive no firmware ACK; senders may retry, and dedup by content makes that safe.
-- Phase 1 has no send-as-alternate-identity path; activate stub returns 501 unless already active. Phase 2 adds firmware identity swap; Phase 3 adds custom firmware commands for per-packet key selection.
+
+#### Phase 2: active identity swap + advert gates + bot binding
+
+- `POST /api/identities/{id}/activate` calls `app/services/identity_swap.py:activate_identity` which acquires a process-local single-flight flag (atomic check-and-set under `_swap_state_lock`), then either short-circuits if the firmware already has the target key (`mc.self_info.public_key` match) or runs `import_private_key_and_refresh_keystore` and bumps `activation_count`. Concurrent calls get `IdentitySwapBusyError` (409). Disconnected radio: 423.
+- `app/radio_sync.py:send_advertisement` checks three kill switches **before** the existing throttle: `app_settings.adverts_globally_disabled`, no-active-identity, and active-identity's `advertise_enabled=False`. These are honored even when `force=True` — the throttle is the only thing force overrides. The manual `POST /api/radio/advertise` endpoint pre-checks the same gates and surfaces the specific reason (409) so the operator isn't left with a generic 422.
+- The global advert kill switch lives at `POST /api/identities/adverts/global-disable {"disabled": true|false}` and persists to `app_settings.adverts_globally_disabled`. Geo-fence integrators (systemd timer with GPS, Home Assistant) hit this to suppress all adverts while away from home.
+- Fanout modules can be bound to a specific identity via `bot_identity_id` in their config JSON. `FanoutModule.is_active_for_identity(active_id)` returns False when bound and not matched, and `FanoutManager._dispatch_matching` re-evaluates per dispatch. Helper bot's tick loop (`_process_all_rules`) does the same check before sending. User policy: bots go silent when their bound key isn't loaded — predictable, simplest semantics.
+- Phase 3 (firmware fork) will let bots send under their own identity without swapping; Phases 1/2 data model is forward-compatible (one nullable `firmware_slot_idx` column added later).
 
 ### Multibyte routing
 

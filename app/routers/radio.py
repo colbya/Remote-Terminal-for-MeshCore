@@ -443,11 +443,43 @@ async def send_advertisement(request: RadioAdvertiseRequest | None = None) -> di
     the shared flood-advert timing state used by periodic/startup advertising;
     zero-hop adverts currently do not.
 
+    Multi-identity (Phase 2): the kill-switch checks (global disable / no
+    active identity / per-identity advertise_enabled=False) are honored even
+    on manual sends. If the operator hits this endpoint while a kill switch
+    is set, surface the specific reason rather than a generic 422 — otherwise
+    the UI shows "failed" with no clue.
+
     Returns:
         status: "ok" if sent successfully
     """
     radio_manager.require_connected()
     mode: RadioAdvertMode = request.mode if request is not None else "flood"
+
+    # Pre-flight the kill switches so the error message is specific.
+    from app.keystore import get_active_slot
+    from app.repository import AppSettingsRepository
+
+    settings = await AppSettingsRepository.get()
+    if settings.adverts_globally_disabled:
+        raise HTTPException(
+            status_code=409,
+            detail="Adverts are globally disabled (e.g. by a geo-fence trigger). "
+            "Re-enable via Settings → Identities → 'Disable all adverts globally'.",
+        )
+    active = get_active_slot()
+    if active is None:
+        raise HTTPException(
+            status_code=409,
+            detail="No active identity loaded; cannot send advertisement.",
+        )
+    if not active.advertise_enabled:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"The active identity '{active.name}' has advertising disabled. "
+                "Enable its 'Advertise' toggle in Settings → Identities."
+            ),
+        )
 
     logger.info("Sending %s advertisement", mode.replace("_", "-"))
     async with radio_manager.radio_operation("manual_advertisement") as mc:

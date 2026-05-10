@@ -42,7 +42,8 @@ class AppSettingsRepository:
                    advert_interval, last_advert_time, flood_scope,
                    blocked_keys, blocked_names, discovery_blocked_types,
                    tracked_telemetry_repeaters, auto_resend_channel,
-                   telemetry_interval_hours, telemetry_routed_hourly
+                   telemetry_interval_hours, telemetry_routed_hourly,
+                   adverts_globally_disabled
             FROM app_settings WHERE id = 1
             """
         ) as cursor:
@@ -119,6 +120,12 @@ class AppSettingsRepository:
         except (KeyError, TypeError):
             telemetry_routed_hourly = False
 
+        # Parse adverts_globally_disabled boolean
+        try:
+            adverts_globally_disabled = bool(row["adverts_globally_disabled"])
+        except (KeyError, TypeError):
+            adverts_globally_disabled = False
+
         return AppSettings(
             max_radio_contacts=row["max_radio_contacts"],
             auto_decrypt_dm_on_advert=bool(row["auto_decrypt_dm_on_advert"]),
@@ -133,6 +140,7 @@ class AppSettingsRepository:
             auto_resend_channel=auto_resend_channel,
             telemetry_interval_hours=telemetry_interval_hours,
             telemetry_routed_hourly=telemetry_routed_hourly,
+            adverts_globally_disabled=adverts_globally_disabled,
         )
 
     @staticmethod
@@ -310,6 +318,21 @@ class AppSettingsRepository:
         if row and row["vapid_private_key"] and row["vapid_public_key"]:
             return row["vapid_private_key"], row["vapid_public_key"]
         return "", ""
+
+    @staticmethod
+    async def set_adverts_globally_disabled(disabled: bool) -> bool:
+        """Persist the global advert kill switch.
+
+        Hooked by external geo-fence triggers. Survives restarts; the
+        ``send_advertisement`` gate in ``radio_sync.py`` reads the value on
+        every advertisement attempt so a flip takes effect immediately.
+        """
+        async with db.tx() as conn:
+            await conn.execute(
+                "UPDATE app_settings SET adverts_globally_disabled = ? WHERE id = 1",
+                (1 if disabled else 0,),
+            )
+        return disabled
 
     @staticmethod
     async def set_vapid_keys(private_key: str, public_key: str) -> None:

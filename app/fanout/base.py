@@ -57,6 +57,39 @@ class FanoutModule:
         """Return the most recent retained operator-facing error, if any."""
         return self._last_error
 
+    @property
+    def bot_identity_id(self) -> int | None:
+        """Identity this bot is bound to, if any.
+
+        Stored in the fanout config blob as ``bot_identity_id``. None means
+        "any active identity" — legacy behavior that keeps existing configs
+        running unchanged. Phase 2 introduced this so a bot bound to its own
+        keypair only responds when that keypair is the radio's active
+        identity (per user choice in Phase 2 design: bots go silent when
+        their key isn't loaded).
+        """
+        if not isinstance(self.config, dict):
+            return None
+        value = self.config.get("bot_identity_id")
+        if value is None:
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    def is_active_for_identity(self, active_identity_id: int | None) -> bool:
+        """Whether this module should run given the radio's active identity.
+
+        Modules with no binding (``bot_identity_id is None``) run for any
+        active identity (legacy behavior). Bound modules run only when the
+        active identity matches the binding.
+        """
+        bound = self.bot_identity_id
+        if bound is None:
+            return True
+        return bound == active_identity_id
+
     def _set_last_error(self, value: str | None) -> None:
         """Update the retained error and broadcast health when it changes."""
         if self._last_error == value:

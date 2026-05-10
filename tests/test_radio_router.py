@@ -912,17 +912,50 @@ class TestTracePath:
 
 
 class TestAdvertise:
+    """Manual /api/radio/advertise endpoint.
+
+    Phase 2 added kill-switch pre-flight checks (global disable / no active
+    identity / per-identity advertise_enabled). These tests stub those checks
+    so the focus stays on the existing send-path behavior (mode defaulting,
+    422-on-failure, serialization).
+    """
+
+    @staticmethod
+    def _stub_advert_gates(stack):
+        """Patch the Phase 2 kill-switch checks to permit the call."""
+        from unittest.mock import AsyncMock as _AsyncMock
+
+        from app.models import AppSettings
+
+        permissive_settings = AppSettings(adverts_globally_disabled=False)
+        permissive_slot = MagicMock(name="active_slot")
+        permissive_slot.advertise_enabled = True
+        permissive_slot.name = "test"
+        stack.enter_context(
+            patch(
+                "app.repository.AppSettingsRepository.get",
+                _AsyncMock(return_value=permissive_settings),
+            )
+        )
+        stack.enter_context(
+            patch("app.keystore.get_active_slot", return_value=permissive_slot)
+        )
+
     @pytest.mark.asyncio
     async def test_raises_when_send_fails(self):
+        from contextlib import ExitStack
+
         radio_manager._meshcore = MagicMock()
-        with (
-            patch("app.routers.radio.radio_manager.require_connected"),
-            patch(
-                "app.routers.radio.do_send_advertisement",
-                new_callable=AsyncMock,
-                return_value=False,
-            ),
-        ):
+        with ExitStack() as stack:
+            self._stub_advert_gates(stack)
+            stack.enter_context(patch("app.routers.radio.radio_manager.require_connected"))
+            stack.enter_context(
+                patch(
+                    "app.routers.radio.do_send_advertisement",
+                    new_callable=AsyncMock,
+                    return_value=False,
+                )
+            )
             with pytest.raises(HTTPException) as exc:
                 await send_advertisement()
 
@@ -930,15 +963,19 @@ class TestAdvertise:
 
     @pytest.mark.asyncio
     async def test_defaults_to_flood_mode(self):
+        from contextlib import ExitStack
+
         radio_manager._meshcore = MagicMock()
-        with (
-            patch("app.routers.radio.radio_manager.require_connected"),
-            patch(
-                "app.routers.radio.do_send_advertisement",
-                new_callable=AsyncMock,
-                return_value=True,
-            ) as mock_send,
-        ):
+        with ExitStack() as stack:
+            self._stub_advert_gates(stack)
+            stack.enter_context(patch("app.routers.radio.radio_manager.require_connected"))
+            mock_send = stack.enter_context(
+                patch(
+                    "app.routers.radio.do_send_advertisement",
+                    new_callable=AsyncMock,
+                    return_value=True,
+                )
+            )
             result = await send_advertisement()
 
         assert result == {"status": "ok"}
@@ -948,15 +985,19 @@ class TestAdvertise:
 
     @pytest.mark.asyncio
     async def test_accepts_zero_hop_mode(self):
+        from contextlib import ExitStack
+
         radio_manager._meshcore = MagicMock()
-        with (
-            patch("app.routers.radio.radio_manager.require_connected"),
-            patch(
-                "app.routers.radio.do_send_advertisement",
-                new_callable=AsyncMock,
-                return_value=True,
-            ) as mock_send,
-        ):
+        with ExitStack() as stack:
+            self._stub_advert_gates(stack)
+            stack.enter_context(patch("app.routers.radio.radio_manager.require_connected"))
+            mock_send = stack.enter_context(
+                patch(
+                    "app.routers.radio.do_send_advertisement",
+                    new_callable=AsyncMock,
+                    return_value=True,
+                )
+            )
             result = await send_advertisement(RadioAdvertiseRequest(mode="zero_hop"))
 
         assert result == {"status": "ok"}
@@ -966,6 +1007,8 @@ class TestAdvertise:
 
     @pytest.mark.asyncio
     async def test_concurrent_advertise_calls_are_serialized(self):
+        from contextlib import ExitStack
+
         active = 0
         max_active = 0
 
@@ -981,15 +1024,19 @@ class TestAdvertise:
 
         isolated_manager = RadioManager()
         isolated_manager._meshcore = MagicMock()
-        with (
-            patch("app.routers.radio.radio_manager.require_connected"),
-            patch("app.routers.radio.radio_manager", _runtime(isolated_manager)),
-            patch(
-                "app.routers.radio.do_send_advertisement",
-                new_callable=AsyncMock,
-                side_effect=fake_send,
-            ),
-        ):
+        with ExitStack() as stack:
+            self._stub_advert_gates(stack)
+            stack.enter_context(patch("app.routers.radio.radio_manager.require_connected"))
+            stack.enter_context(
+                patch("app.routers.radio.radio_manager", _runtime(isolated_manager))
+            )
+            stack.enter_context(
+                patch(
+                    "app.routers.radio.do_send_advertisement",
+                    new_callable=AsyncMock,
+                    side_effect=fake_send,
+                )
+            )
             await asyncio.gather(send_advertisement(), send_advertisement())
 
         assert max_active == 1

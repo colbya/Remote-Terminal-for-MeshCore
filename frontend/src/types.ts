@@ -399,6 +399,8 @@ export interface AppSettings {
   auto_resend_channel: boolean;
   telemetry_interval_hours: number;
   telemetry_routed_hourly: boolean;
+  /** Multi-identity Phase 2: global advert kill switch (geo-fence hook). */
+  adverts_globally_disabled?: boolean;
 }
 
 export interface AppSettingsUpdate {

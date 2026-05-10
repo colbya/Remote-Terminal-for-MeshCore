@@ -212,11 +212,32 @@ class FanoutManager:
         handler_name: str,
         log_label: str,
     ) -> None:
-        """Dispatch to all matching modules concurrently."""
+        """Dispatch to all matching modules concurrently.
+
+        Multi-identity gate (Phase 2): modules bound to a specific identity
+        only receive events when that identity is the radio's active one.
+        Unbound modules (the legacy default) keep running for any active
+        identity. Re-evaluated on every dispatch so an identity swap
+        immediately starts/stops the right bots without restarting them.
+        """
+        from app.keystore import get_active_slot
+
+        active = get_active_slot()
+        active_id = active.identity_id if active else None
+
         tasks = []
         for config_id, (module, scope) in list(self._modules.items()):
-            if matcher(scope, data):
-                tasks.append(self._run_handler(config_id, module, handler_name, data, log_label))
+            if not matcher(scope, data):
+                continue
+            if not module.is_active_for_identity(active_id):
+                logger.debug(
+                    "Fanout %s skipped: bound to identity %s, active=%s",
+                    config_id,
+                    module.bot_identity_id,
+                    active_id,
+                )
+                continue
+            tasks.append(self._run_handler(config_id, module, handler_name, data, log_label))
         if tasks:
             await asyncio.gather(*tasks)
 

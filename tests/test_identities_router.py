@@ -152,7 +152,8 @@ async def test_list_identities_returns_live_rows(test_db):
 
 
 @pytest.mark.asyncio
-async def test_activate_returns_501_when_not_already_active(test_db):
+async def test_activate_returns_423_when_radio_not_connected(test_db):
+    """Phase 2: activating a non-active identity needs a connected radio."""
     from fastapi import HTTPException
 
     from app.models import IdentityCreate
@@ -165,11 +166,12 @@ async def test_activate_returns_501_when_not_already_active(test_db):
 
     with pytest.raises(HTTPException) as exc_info:
         await activate_identity(created.id)
-    assert exc_info.value.status_code == 501
+    assert exc_info.value.status_code == 423
 
 
 @pytest.mark.asyncio
 async def test_activate_already_active_is_noop(test_db):
+    """Already-active identity returns immediately without touching the radio."""
     from app.models import IdentityCreate
     from app.routers.identities import activate_identity, create_identity
 
@@ -178,17 +180,24 @@ async def test_activate_already_active_is_noop(test_db):
         BackgroundTasks(),
     )
     await IdentityRepository.set_active(created.id)
+    # Reload keystore so the swap service finds the slot.
+    from app import keystore
+
+    await keystore.reload_from_db()
     refreshed = await activate_identity(created.id)
     assert refreshed.is_active is True
 
 
 @pytest.mark.asyncio
 async def test_global_disable_endpoint_stores_value(test_db):
-    from app.routers.identities import _AdvertGlobalDisable, set_adverts_globally_disabled
+    from app.repository import AppSettingsRepository
+    from app.routers.identities import set_adverts_globally_disabled
 
     result = await set_adverts_globally_disabled({"disabled": True})
     assert result == {"global_disabled": True}
-    assert _AdvertGlobalDisable.value is True
+    settings = await AppSettingsRepository.get()
+    assert settings.adverts_globally_disabled is True
 
     await set_adverts_globally_disabled({"disabled": False})
-    assert _AdvertGlobalDisable.value is False
+    settings = await AppSettingsRepository.get()
+    assert settings.adverts_globally_disabled is False

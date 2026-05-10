@@ -166,52 +166,43 @@ async def delete_identity(identity_id: int, force: bool = False) -> dict:
 
 @router.post("/{identity_id}/activate", response_model=Identity)
 async def activate_identity(identity_id: int) -> Identity:
-    """Phase 1: returns 501 unless already active.
+    """Make ``identity_id`` the radio's active identity (Phase 2).
 
-    Real swap (firmware import_private_key + advert) lands in Phase 2 via
-    app/services/identity_swap.py. We keep the route shape stable so the
-    frontend can ship the same client code now and the backend lights up the
-    behavior later.
+    Writes the target identity's private key into firmware flash via
+    ``import_private_key`` and broadcasts a fresh advert so the mesh learns
+    the new identity's path. Idempotent on the already-active row.
     """
-    existing = await IdentityRepository.get_by_id(identity_id)
-    if existing is None:
-        raise HTTPException(status_code=404, detail=f"Identity {identity_id} not found")
-    if existing.is_active:
-        return existing
-    raise HTTPException(
-        status_code=501,
-        detail="Active identity swap is not yet implemented (Phase 2). "
-        "Use the radio firmware's import_private_key flow to switch identities for now.",
+    from app.services.identity_swap import (
+        IdentityNotFoundError,
+        IdentitySwapBusyError,
     )
+    from app.services.identity_swap import (
+        activate_identity as do_activate,
+    )
+
+    try:
+        return await do_activate(identity_id)
+    except IdentityNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except IdentitySwapBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/adverts/global-disable")
 async def set_adverts_globally_disabled(payload: dict) -> dict:
-    """Store the global advert-disable flag (Phase 1: stored, not gated).
+    """Persist the global advert-disable flag.
 
-    Phase 2 wires this into ``send_advertisement`` so an external geo-fence
-    trigger (systemd timer with GPS, Home Assistant automation) can disable
-    all adverts when the operator is away from home. Lands here in Phase 1 so
-    the integrator can wire up early without waiting on the gating change.
+    Hooked by external geo-fence triggers (systemd timer with GPS, Home
+    Assistant automation, etc.) to suppress all adverts when the operator
+    is away from home. ``radio_sync.send_advertisement`` reads this on
+    every advertisement attempt so a flip takes effect immediately.
     """
+    from app.repository import AppSettingsRepository
+
     disabled = bool(payload.get("disabled"))
-    # Store on app_settings — but the column doesn't exist until migration 065
-    # in Phase 2. Until then, accept the request and stash on a module global so
-    # Phase 2 can read it from process state if it lands without the migration.
-    _AdvertGlobalDisable.value = disabled
-    logger.info("Global advert disable set to %s (Phase 1: stored, gating in Phase 2)", disabled)
+    await AppSettingsRepository.set_adverts_globally_disabled(disabled)
+    logger.info("Global advert disable set to %s", disabled)
     return {"global_disabled": disabled}
-
-
-class _AdvertGlobalDisable:
-    """Process-global mailbox for the advert disable flag, pre-Phase-2.
-
-    Survives nothing across restarts — Phase 2 migration moves this to
-    app_settings.adverts_globally_disabled. Tests and Phase 2 wiring read
-    ``_AdvertGlobalDisable.value`` directly.
-    """
-
-    value: bool = False
 
 
 async def _refresh_keystore_async() -> None:

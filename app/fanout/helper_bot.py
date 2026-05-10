@@ -152,9 +152,24 @@ class HelperBotModule(FanoutModule):
             logger.debug("Helper bot '%s' tick loop exited", self.name)
 
     async def _process_all_rules(self) -> None:
+        from app.keystore import get_active_slot
         from app.services.radio_runtime import radio_runtime
 
         if not radio_runtime.is_connected:
+            return
+
+        # Multi-identity gate (Phase 2): if this bot is bound to an identity
+        # that isn't currently active, stay silent. Re-checked on every tick
+        # so an identity swap immediately starts/stops periodic announcements.
+        active = get_active_slot()
+        active_id = active.identity_id if active else None
+        if not self.is_active_for_identity(active_id):
+            logger.debug(
+                "Helper bot '%s' tick skipped: bound to identity %s, active=%s",
+                self.name,
+                self.bot_identity_id,
+                active_id,
+            )
             return
 
         rules = self.config.get("channels", []) or []

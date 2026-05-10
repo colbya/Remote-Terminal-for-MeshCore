@@ -739,9 +739,32 @@ async def send_advertisement(
     """
     use_flood = mode == "flood"
 
+    # Multi-identity gates (Phase 2). Honor both even when force=True — if the
+    # user explicitly toggled advertising off for the active identity or hit
+    # the global kill switch, a manual "send advertisement" button should
+    # still respect that intent. The interval-based throttle is separate and
+    # is the only thing force=True overrides.
+    settings = await AppSettingsRepository.get()
+    if settings.adverts_globally_disabled:
+        logger.info("Advertisement skipped: global advert disable flag is set")
+        return False
+
+    from app.keystore import get_active_slot
+
+    active = get_active_slot()
+    if active is None:
+        logger.debug("Advertisement skipped: no active identity loaded")
+        return False
+    if not active.advertise_enabled:
+        logger.debug(
+            "Advertisement skipped: identity %s (id=%d) has advertise_enabled=0",
+            active.name,
+            active.identity_id,
+        )
+        return False
+
     # Only flood adverts currently participate in persisted throttle state.
     if use_flood and not force:
-        settings = await AppSettingsRepository.get()
         interval = settings.advert_interval
         last_time = settings.last_advert_time
         now = int(time.time())
