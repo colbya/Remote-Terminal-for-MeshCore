@@ -35,6 +35,25 @@ def test_bound_module_runs_only_when_matched():
     assert module.is_active_for_identity(None) is False
 
 
+def test_bound_module_runs_for_any_identity_when_per_key_send_supported():
+    """Phase 3: forked firmware lets bound bots send under their own slot
+    regardless of which identity is the radio's "active" one."""
+    from app.services import firmware_capabilities
+
+    module = _StubModule("test", {"bot_identity_id": 7}, name="bound")
+    firmware_capabilities.update_from_device_info(
+        {"features_v2": firmware_capabilities.FEATURE_PER_KEY_SEND}
+    )
+    try:
+        assert module.is_active_for_identity(7) is True
+        # On stock this would be False; with per-key send the binding
+        # collapses to a no-op gate.
+        assert module.is_active_for_identity(8) is True
+        assert module.is_active_for_identity(None) is True
+    finally:
+        firmware_capabilities.reset()
+
+
 def test_invalid_bot_identity_id_falls_back_to_unbound():
     """Garbage in the JSON shouldn't break dispatch — treat as unbound."""
     module = _StubModule("test", {"bot_identity_id": "not-a-number"}, name="garbled")

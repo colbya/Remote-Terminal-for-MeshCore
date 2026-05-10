@@ -937,9 +937,7 @@ class TestAdvertise:
                 _AsyncMock(return_value=permissive_settings),
             )
         )
-        stack.enter_context(
-            patch("app.keystore.get_active_slot", return_value=permissive_slot)
-        )
+        stack.enter_context(patch("app.keystore.get_active_slot", return_value=permissive_slot))
 
     @pytest.mark.asyncio
     async def test_raises_when_send_fails(self):

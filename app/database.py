@@ -81,7 +81,8 @@ CREATE TABLE IF NOT EXISTS identities (
     activation_count   INTEGER NOT NULL DEFAULT 0,
     created_at         INTEGER NOT NULL,
     last_active_at     INTEGER,
-    deleted_at         INTEGER
+    deleted_at         INTEGER,
+    firmware_slot_idx  INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS raw_packets (

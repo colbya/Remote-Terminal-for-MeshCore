@@ -84,9 +84,23 @@ class FanoutModule:
         Modules with no binding (``bot_identity_id is None``) run for any
         active identity (legacy behavior). Bound modules run only when the
         active identity matches the binding.
+
+        Phase 3 forked firmware: when per-key send is available, bound
+        modules can run independently of the active identity (the bot
+        sends under its own slot via SEND_MSG_WITH_KEY). The check
+        becomes a no-op gate. On stock firmware (Phase 2), the active
+        identity is the only sending identity, so the gate stands.
         """
         bound = self.bot_identity_id
         if bound is None:
+            return True
+
+        # Lazy import to avoid circular dependency: app.services.firmware_capabilities
+        # doesn't import fanout, but the reverse symbol-level link is fine here.
+        from app.services.firmware_capabilities import has_per_key_send
+
+        if has_per_key_send():
+            # Bot can transmit under its own slot regardless of active identity.
             return True
         return bound == active_identity_id
 

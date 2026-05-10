@@ -1,0 +1,130 @@
+"""
+Per-identity send commands (Phase 3, forked firmware).
+
+Wrappers over the proposed ``LOAD_KEY_SLOT`` / ``SEND_MSG_WITH_KEY`` /
+``SEND_ADVERT_WITH_KEY`` commands. On stock firmware these wrappers
+return None / False and callers fall back to Phase 2's hot-swap path.
+
+The slot manager keeps slots 1..3 mapped to user-managed identities;
+slot 0 is reserved for the firmware's flash identity (auto-loaded on
+boot). Slot allocation is LRU: when a fourth identity needs a slot, the
+least-recently-used slot is reclaimed.
+"""
+
+import logging
+from typing import TYPE_CHECKING
+
+from app.services.firmware_capabilities import has_per_key_send
+
+if TYPE_CHECKING:
+    from meshcore import MeshCore
+
+logger = logging.getLogger(__name__)
+
+# Slot 0 is the device's flash identity. Host-managed slots are 1..3.
+HOST_SLOT_MIN = 1
+HOST_SLOT_MAX = 3
+HOST_SLOT_COUNT = HOST_SLOT_MAX - HOST_SLOT_MIN + 1
+
+# Companion-protocol command bytes (proposed by firmware-patch/README.md).
+CMD_LOAD_KEY_SLOT = 0x40
+CMD_SEND_MSG_WITH_KEY = 0x41
+CMD_SEND_ADVERT_WITH_KEY = 0x42
+
+
+async def load_key_into_slot(
+    mc: "MeshCore",
+    slot_idx: int,
+    private_key: bytes,
+) -> bool:
+    """Load a 64-byte private key into firmware slot ``slot_idx``.
+
+    Returns True on success, False if firmware doesn't support per-key
+    send or the radio refuses the command. Slot 0 cannot be overwritten
+    (it's the flash identity).
+    """
+    if not has_per_key_send():
+        return False
+    if slot_idx < HOST_SLOT_MIN or slot_idx > HOST_SLOT_MAX:
+        raise ValueError(f"slot_idx {slot_idx} out of range [{HOST_SLOT_MIN}, {HOST_SLOT_MAX}]")
+    if len(private_key) != 64:
+        raise ValueError(f"private_key must be 64 bytes, got {len(private_key)}")
+
+    payload = bytes([CMD_LOAD_KEY_SLOT, slot_idx]) + private_key
+    try:
+        result = await mc.send_only(payload)  # type: ignore[attr-defined]
+    except Exception as exc:
+        logger.warning("LOAD_KEY_SLOT failed for slot %d: %s", slot_idx, exc)
+        return False
+    return _result_is_ok(result)
+
+
+async def send_dm_with_key(
+    mc: "MeshCore",
+    slot_idx: int,
+    *,
+    dest_pubkey: bytes,
+    text: str,
+    timestamp: int,
+    attempt: int = 0,
+) -> bool:
+    """Send a DM signed/encrypted by the keypair in ``slot_idx``.
+
+    Wire format (per firmware-patch/README.md): cmd(1) || slot_idx(1) ||
+    attempt(1) || timestamp(4) || dest_pubkey(32) || text(*).
+    """
+    if not has_per_key_send():
+        return False
+    if slot_idx < HOST_SLOT_MIN or slot_idx > HOST_SLOT_MAX:
+        raise ValueError(f"slot_idx {slot_idx} out of range")
+
+    payload = (
+        bytes([CMD_SEND_MSG_WITH_KEY, slot_idx, attempt])
+        + timestamp.to_bytes(4, "little")
+        + dest_pubkey
+        + text.encode("utf-8")
+    )
+    try:
+        result = await mc.send_only(payload)  # type: ignore[attr-defined]
+    except Exception as exc:
+        logger.warning("SEND_MSG_WITH_KEY failed for slot %d: %s", slot_idx, exc)
+        return False
+    return _result_is_ok(result)
+
+
+async def send_advert_with_key(
+    mc: "MeshCore",
+    slot_idx: int,
+    *,
+    flood: bool = True,
+) -> bool:
+    """Broadcast an advert under the keypair in ``slot_idx``.
+
+    Stock firmware returns False (caller should fall back to the
+    Phase 2 hot-swap path).
+    """
+    if not has_per_key_send():
+        return False
+    if slot_idx < HOST_SLOT_MIN or slot_idx > HOST_SLOT_MAX:
+        raise ValueError(f"slot_idx {slot_idx} out of range")
+
+    payload = bytes([CMD_SEND_ADVERT_WITH_KEY, slot_idx, 1 if flood else 0])
+    try:
+        result = await mc.send_only(payload)  # type: ignore[attr-defined]
+    except Exception as exc:
+        logger.warning("SEND_ADVERT_WITH_KEY failed for slot %d: %s", slot_idx, exc)
+        return False
+    return _result_is_ok(result)
+
+
+def _result_is_ok(result) -> bool:
+    """SDK ``send_only`` may return None, an Event, or raise.
+
+    Until the firmware patch is built and the SDK extended, this is a
+    permissive check — anything that didn't raise is treated as OK.
+    Replace with strict event-type matching once the firmware exposes a
+    well-defined response.
+    """
+    if result is None:
+        return True
+    return getattr(result, "type", None) is not None

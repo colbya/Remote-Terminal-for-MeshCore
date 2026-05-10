@@ -124,7 +124,13 @@ app/
 - `app/radio_sync.py:send_advertisement` checks three kill switches **before** the existing throttle: `app_settings.adverts_globally_disabled`, no-active-identity, and active-identity's `advertise_enabled=False`. These are honored even when `force=True` — the throttle is the only thing force overrides. The manual `POST /api/radio/advertise` endpoint pre-checks the same gates and surfaces the specific reason (409) so the operator isn't left with a generic 422.
 - The global advert kill switch lives at `POST /api/identities/adverts/global-disable {"disabled": true|false}` and persists to `app_settings.adverts_globally_disabled`. Geo-fence integrators (systemd timer with GPS, Home Assistant) hit this to suppress all adverts while away from home.
 - Fanout modules can be bound to a specific identity via `bot_identity_id` in their config JSON. `FanoutModule.is_active_for_identity(active_id)` returns False when bound and not matched, and `FanoutManager._dispatch_matching` re-evaluates per dispatch. Helper bot's tick loop (`_process_all_rules`) does the same check before sending. User policy: bots go silent when their bound key isn't loaded — predictable, simplest semantics.
-- Phase 3 (firmware fork) will let bots send under their own identity without swapping; Phases 1/2 data model is forward-compatible (one nullable `firmware_slot_idx` column added later).
+#### Phase 3: per-key firmware support (implementation prepared, awaiting firmware verification)
+
+- Backend plumbing is in place; the firmware patch lives in `firmware-patch/README.md` and **has not been built or flashed** in this environment. Once the user forks MeshCore, applies the patch, and validates via `scripts/test_per_key_send.py`, the backend's `app/services/firmware_capabilities.py` detector flips on automatically.
+- New schema column `identities.firmware_slot_idx INTEGER NULL` (migration `_066_add_identity_firmware_slot.py`) tracks which firmware RAM slot each identity occupies (NULL = not loaded).
+- `app/services/per_key_send.py` wraps the proposed `LOAD_KEY_SLOT` (0x40) / `SEND_MSG_WITH_KEY` (0x41) / `SEND_ADVERT_WITH_KEY` (0x42) commands. On stock firmware they no-op and return False — callers fall back to the Phase 2 hot-swap path.
+- `FanoutModule.is_active_for_identity` relaxes the bound-bot gate when `has_per_key_send()` is True: bound bots run regardless of which identity is the "active" one because they can send under their own slot. On stock firmware the Phase 2 gate stands.
+- Phases 1/2 data model is forward-compatible — only one nullable column was added.
 
 ### Multibyte routing
 
