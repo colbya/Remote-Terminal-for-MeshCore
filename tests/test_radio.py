@@ -3,10 +3,58 @@ testing, and post-connect setup ordering.
 """
 
 import asyncio
+from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from serial.serialutil import SerialException
+
+
+@contextmanager
+def _patched_ble_failure(
+    *,
+    auto_unpair: bool,
+    unpair_returns: bool = True,
+    pin: str = "123456",
+):
+    """Patch every collaborator ``_connect_ble`` touches and force each attempt
+    to fail with ``TimeoutError``. Yields a namespace exposing the mocks tests
+    typically need to assert against.
+    """
+    mock_mc = MagicMock()
+    mock_mc.is_connected = False
+    mock_mc.disconnect = AsyncMock()
+    mock_mc.connect = AsyncMock(side_effect=TimeoutError("simulated"))
+
+    async def _instant_sleep(_seconds: float):
+        return None
+
+    with (
+        patch("app.radio.settings") as mock_settings,
+        patch("app.radio.MeshCore", return_value=mock_mc),
+        patch("meshcore.ble_cx.BLEConnection"),
+        patch("app.ble_recovery.unpair", new=AsyncMock(return_value=unpair_returns)) as mock_unpair,
+        patch("app.ble_recovery.is_bluetooth_radio_on", new=AsyncMock(return_value=True)),
+        patch("app.ble_recovery.pair_with_pin", new=AsyncMock(return_value=True)) as mock_pair,
+        patch("app.radio.asyncio.sleep", side_effect=_instant_sleep),
+        patch(
+            "app.radio.RadioManager._disable_meshcore_auto_reconnect",
+            new=AsyncMock(),
+        ) as mock_disable_ar,
+    ):
+        mock_settings.connection_type = "ble"
+        mock_settings.ble_address = "AA:BB:CC:DD:EE:FF"
+        mock_settings.ble_pin = pin
+        mock_settings.ble_connect_timeout = 15.0
+        mock_settings.ble_auto_unpair_on_failure = auto_unpair
+
+        yield SimpleNamespace(
+            mc=mock_mc,
+            unpair=mock_unpair,
+            pair_with_pin=mock_pair,
+            disable_auto_reconnect=mock_disable_ar,
+        )
 
 
 class TestRadioManagerConnect:
@@ -115,32 +163,102 @@ class TestRadioManagerConnect:
 
     @pytest.mark.asyncio
     async def test_connect_ble(self):
-        """BLE connect sets connection_info with address."""
+        """BLE connect sets connection_info with address on success."""
         from app.radio import RadioManager
 
         mock_mc = MagicMock()
         mock_mc.is_connected = True
+        mock_mc.connect = AsyncMock(return_value="AA:BB:CC:DD:EE:FF")
 
         with (
             patch("app.radio.settings") as mock_settings,
-            patch("app.radio.MeshCore") as mock_meshcore,
+            patch("app.radio.MeshCore", return_value=mock_mc) as mock_meshcore_cls,
+            patch("meshcore.ble_cx.BLEConnection") as mock_ble_conn,
+            patch("app.ble_recovery.pair_with_pin", new=AsyncMock(return_value=True)),
         ):
             mock_settings.connection_type = "ble"
             mock_settings.ble_address = "AA:BB:CC:DD:EE:FF"
             mock_settings.ble_pin = "123456"
-            mock_meshcore.create_ble = AsyncMock(return_value=mock_mc)
+            mock_settings.ble_connect_timeout = 15.0
+            mock_settings.ble_auto_unpair_on_failure = True
 
             rm = RadioManager()
             await rm.connect()
 
-            mock_meshcore.create_ble.assert_awaited_once_with(
-                address="AA:BB:CC:DD:EE:FF",
-                pin="123456",
-                auto_reconnect=True,
-                max_reconnect_attempts=15,
-            )
+            mock_ble_conn.assert_called_once_with(address="AA:BB:CC:DD:EE:FF", pin="123456")
+            mock_meshcore_cls.assert_called_once()
+            mock_mc.connect.assert_awaited_once()
             assert rm.connection_info == "BLE: AA:BB:CC:DD:EE:FF"
             assert rm.meshcore is mock_mc
+
+    @pytest.mark.asyncio
+    async def test_connect_ble_timeout_triggers_teardown(self):
+        """Every failed BLE attempt must tear down the partial mc before retrying."""
+        from app.radio import RadioManager
+
+        with _patched_ble_failure(auto_unpair=False, unpair_returns=False) as mocks:
+            rm = RadioManager()
+            with pytest.raises(RuntimeError, match="Could not connect to BLE radio"):
+                await rm.connect()
+
+            # 3 soft attempts × (disable_auto_reconnect + disconnect) per failure.
+            assert mocks.disable_auto_reconnect.await_count == 3
+            assert mocks.mc.disconnect.await_count == 3
+            mocks.unpair.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_connect_ble_recovery_flag_blocks_second_unpair(self):
+        """When _ble_recovery_attempted is already True, the unpair branch must not fire."""
+        from app.radio import RadioManager
+
+        with _patched_ble_failure(auto_unpair=True) as mocks:
+            rm = RadioManager()
+            rm._ble_recovery_attempted = True  # simulate monitor-loop's prior attempt
+
+            with pytest.raises(RuntimeError, match="Could not connect to BLE radio"):
+                await rm.connect()
+
+            mocks.unpair.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_connect_ble_no_unpair_when_disabled(self):
+        """ble_auto_unpair_on_failure=False must skip the bonding-recovery branch entirely."""
+        from app.radio import RadioManager
+
+        with _patched_ble_failure(auto_unpair=False) as mocks:
+            rm = RadioManager()
+            with pytest.raises(RuntimeError) as exc_info:
+                await rm.connect()
+
+            mocks.unpair.assert_not_awaited()
+            assert "cleared the Windows pairing" not in str(exc_info.value)
+            assert rm._ble_recovery_attempted is False
+
+    @pytest.mark.asyncio
+    async def test_connect_ble_invokes_pair_with_pin_when_pin_set(self):
+        """When MESHCORE_BLE_PIN is set, _connect_ble runs WinRT pairing per attempt."""
+        from app.radio import RadioManager
+
+        with _patched_ble_failure(auto_unpair=False, pin="654321") as mocks:
+            rm = RadioManager()
+            with pytest.raises(RuntimeError, match="Could not connect to BLE radio"):
+                await rm.connect()
+
+            assert mocks.pair_with_pin.await_count == 3  # one per soft-retry attempt
+            for call in mocks.pair_with_pin.await_args_list:
+                assert call.args == ("AA:BB:CC:DD:EE:FF", "654321")
+
+    @pytest.mark.asyncio
+    async def test_connect_ble_skips_pair_with_pin_when_no_pin(self):
+        """An empty BLE PIN must skip the WinRT pairing step entirely."""
+        from app.radio import RadioManager
+
+        with _patched_ble_failure(auto_unpair=False, pin="") as mocks:
+            rm = RadioManager()
+            with pytest.raises(RuntimeError, match="Could not connect to BLE radio"):
+                await rm.connect()
+
+            mocks.pair_with_pin.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_connect_disconnects_existing_first(self):

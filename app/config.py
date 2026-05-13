@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     tcp_port: int = 5000
     ble_address: str = ""
     ble_pin: str = ""
+    ble_auto_unpair_on_failure: bool = True
+    ble_connect_timeout: float = 15.0
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     database_path: str = "data/meshcore.db"
     disable_bots: bool = False
