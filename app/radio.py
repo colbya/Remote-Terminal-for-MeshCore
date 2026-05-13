@@ -17,6 +17,11 @@ logger = logging.getLogger(__name__)
 MAX_FRONTEND_RECONNECT_ERROR_BROADCASTS = 3
 _SERIAL_PORT_ERROR_RE = re.compile(r"could not open port (?P<port>.+?):")
 
+_BLE_CONNECT_FAILURE_PREFIX = "Could not connect to BLE radio"
+_BLE_SOFT_RETRIES = 2  # 3 clean attempts total before escalating to unpair
+_BLE_INTER_ATTEMPT_PAUSE_S = 2.0
+_BLE_POST_UNPAIR_PAUSE_S = 3.0
+
 
 class RadioOperationError(RuntimeError):
     """Base class for shared radio operation lock errors."""
@@ -99,6 +104,13 @@ def _format_reconnect_failure(exc: Exception) -> tuple[str, str, bool]:
             )
             return (message, message, False)
 
+    if settings.connection_type == "ble" and isinstance(exc, RuntimeError) and str(exc).startswith(
+        _BLE_CONNECT_FAILURE_PREFIX
+    ):
+        # `_connect_ble` raises a fully-composed user-facing message; log it cleanly.
+        message = str(exc)
+        return (message, message, False)
+
     return (f"Reconnection failed: {exc}", str(exc), True)
 
 
@@ -177,6 +189,7 @@ class RadioManager:
         self._channel_slot_by_key: OrderedDict[str, int] = OrderedDict()
         self._channel_key_by_slot: dict[int, str] = {}
         self._pending_message_channel_key_by_slot: dict[int, str] = {}
+        self._ble_recovery_attempted: bool = False
 
     async def _acquire_operation_lock(
         self,
@@ -532,21 +545,140 @@ class RadioManager:
         self._setup_complete = False
         logger.debug("TCP connection established")
 
+    def reset_ble_recovery_state(self) -> None:
+        """Re-arm BLE bonding-recovery for the next connect.
+
+        The flag is per-session — if the unpair attempt during startup failed,
+        the monitor loop alone can't try again (it never clears the flag).
+        Operator-initiated reconnects (``/api/radio/reconnect``, ``/reboot``)
+        call this so a manual retry after the user intervened isn't blocked.
+        """
+        self._ble_recovery_attempted = False
+
+    async def _teardown_partial_ble(self, mc: MeshCore | None) -> None:
+        """Release a half-constructed BLE MeshCore so the next attempt starts clean."""
+        if mc is None:
+            return
+        try:
+            await self._disable_meshcore_auto_reconnect(mc)
+        except Exception:
+            logger.debug("Failed to disable auto_reconnect on partial mc", exc_info=True)
+        try:
+            await mc.disconnect()
+        except Exception:
+            logger.warning("Disconnect on partial mc raised", exc_info=True)
+
+    def _format_ble_connect_failure(
+        self,
+        address: str,
+        timeout: float,
+        last_error: BaseException | None,
+        radio_on: bool | None,
+    ) -> str:
+        parts: list[str] = [f"{_BLE_CONNECT_FAILURE_PREFIX} {address}."]
+        if isinstance(last_error, (TimeoutError, asyncio.TimeoutError)):
+            parts.append(f"Last attempt timed out after {timeout:.0f}s.")
+        elif last_error is not None:
+            parts.append(f"Last error: {last_error}.")
+        else:
+            parts.append(
+                "Library reported no response from radio (BLE transport connected but no protocol reply)."
+            )
+        if self._ble_recovery_attempted:
+            parts.append("Already retried after clearing the Windows pairing.")
+        if radio_on is False:
+            parts.append(
+                "Host Bluetooth radio appears to be turned off — enable it in Windows settings."
+            )
+        parts.append(
+            "Will keep retrying every 5s. If this persists, reset the radio "
+            "(loses in-memory state) or toggle host Bluetooth off and on."
+        )
+        return " ".join(parts)
+
     async def _connect_ble(self) -> None:
-        """Connect to the radio over BLE."""
+        """Connect to the radio over BLE with clean retries and bonding recovery.
+
+        Escalation: N clean attempts with full teardown between, then (once per
+        session) an unpair + retry to clear Windows' bonding cache.
+        """
+        from app import ble_recovery
+        from meshcore.ble_cx import BLEConnection
+
         address = settings.ble_address
         pin = settings.ble_pin
+        timeout = settings.ble_connect_timeout
 
-        logger.debug("Connecting to radio at %s (BLE)", address)
-        self._meshcore = await MeshCore.create_ble(
-            address=address,
-            pin=pin,
-            auto_reconnect=True,
-            max_reconnect_attempts=15,
-        )
+        async def _attempt() -> tuple[MeshCore | None, BaseException | None]:
+            """One full create-and-connect cycle. Always tears down on failure."""
+            # bleak's pair() on Windows only does Just-Works; the resulting bond is
+            # too weak for the radio's UART RX char. Pair via WinRT first so bleak
+            # sees is_paired==True and skips its broken path.
+            if pin:
+                await ble_recovery.pair_with_pin(address, pin)
+
+            connection = BLEConnection(address=address, pin=pin)
+            # auto_reconnect=False: the library's internal reconnect loop fires
+            # on BleakClient disconnect callbacks and fights our own retry logic.
+            mc = MeshCore(connection, auto_reconnect=False, max_reconnect_attempts=0)
+            try:
+                res = await asyncio.wait_for(mc.connect(), timeout=timeout)
+            except (TimeoutError, asyncio.TimeoutError) as exc:
+                logger.warning("BLE connect to %s timed out after %.1fs", address, timeout)
+                await self._teardown_partial_ble(mc)
+                return None, exc
+            except Exception as exc:
+                logger.warning("BLE connect to %s raised: %s", address, exc)
+                await self._teardown_partial_ble(mc)
+                return None, exc
+            if res is None:
+                logger.warning("BLE connect to %s: no response from radio", address)
+                await self._teardown_partial_ble(mc)
+                return None, None
+            return mc, None
+
+        logger.debug("Connecting to radio at %s (BLE, timeout %.1fs)", address, timeout)
+
+        last_error: BaseException | None = None
+        mc: MeshCore | None = None
+        total_attempts = _BLE_SOFT_RETRIES + 1
+
+        for attempt in range(1, total_attempts + 1):
+            if attempt > 1:
+                await asyncio.sleep(_BLE_INTER_ATTEMPT_PAUSE_S)
+                logger.info("BLE clean retry %d/%d for %s", attempt, total_attempts, address)
+            mc, last_error = await _attempt()
+            if mc is not None:
+                break
+
+        if mc is None and not self._ble_recovery_attempted and settings.ble_auto_unpair_on_failure:
+            self._ble_recovery_attempted = True
+            if await ble_recovery.unpair(address):
+                logger.warning(
+                    "BLE connect failed %d times; cleared Windows bonding for %s, retrying once more",
+                    total_attempts,
+                    address,
+                )
+                await asyncio.sleep(_BLE_POST_UNPAIR_PAUSE_S)
+                mc, last_error = await _attempt()
+            else:
+                logger.info(
+                    "BLE connect failed %d times; no Windows bonding to clear for %s",
+                    total_attempts,
+                    address,
+                )
+
+        if mc is None:
+            radio_on = await ble_recovery.is_bluetooth_radio_on()
+            raise RuntimeError(
+                self._format_ble_connect_failure(address, timeout, last_error, radio_on)
+            )
+
+        self._meshcore = mc
         self._connection_info = f"BLE: {address}"
         self._last_connected = True
         self._setup_complete = False
+        self._ble_recovery_attempted = False
         logger.debug("BLE connection established")
 
     async def disconnect(self) -> None:

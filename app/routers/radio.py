@@ -628,6 +628,10 @@ async def trace_path(request: RadioTraceRequest) -> RadioTraceResponse:
 async def _attempt_reconnect() -> dict:
     """Shared reconnection logic for reboot and reconnect endpoints."""
     radio_manager.resume_connection()
+    # Operator-initiated reconnect: clear the once-per-session BLE bonding-recovery
+    # cooldown so a manual click after the user has fixed something (re-paired,
+    # toggled Bluetooth, reset the radio) gets a fresh unpair attempt.
+    radio_manager.reset_ble_recovery_state()
 
     if radio_manager.is_reconnecting:
         return {
